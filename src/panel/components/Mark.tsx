@@ -1,5 +1,3 @@
-import mark from './codeartworks-mark.png?inline';
-
 export function Mark({ large = false }: { large?: boolean }) {
-  return <img className={'mark' + (large ? ' large' : '')} src={mark} alt="Code Artworks" title="Code Artworks" />;
+  return <span className={'mark' + (large ? ' large' : '')} role="img" aria-label="Blitframe" title="Blitframe" />;
 }

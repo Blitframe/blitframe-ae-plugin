@@ -47,7 +47,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           </>
         ))}
       {!compact && (state.status === 'signedOut' || state.status === 'error') && (
-        <button onClick={() => connect(false)} title="Sign in with your Code Artworks account" data-connect>
+        <button onClick={() => connect(false)} title="Sign in with your Blitframe account" data-connect>
           Connect
         </button>
       )}

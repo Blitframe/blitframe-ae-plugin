@@ -268,7 +268,7 @@ mark {
   white-space: nowrap;
 }
 
-/* Top bar: the Code Artworks mark, Bodymovin's tabs, and the account. */
+/* Top bar: the Blitframe mark, Bodymovin's tabs, and the account. */
 .topbar {
   flex: none;
   display: flex;
@@ -279,18 +279,20 @@ mark {
   border-bottom: 1px solid var(--line);
 }
 .mark {
+  display: inline-block;
   flex: none;
-  width: 20px;
+  width: 28px;
   height: 20px;
   margin: 0 6px;
-  filter: invert(1);
+  border-radius: 3px;
+  background: #f4f5f0 url('./components/blitframe-mark.png?inline') center / 88% auto no-repeat;
   user-select: none;
 }
 :root.light .mark {
-  filter: none;
+  background-color: transparent;
 }
 .mark.large {
-  width: 40px;
+  width: 56px;
   height: 40px;
   margin: 0 0 8px;
 }

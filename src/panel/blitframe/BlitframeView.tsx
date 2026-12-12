@@ -467,7 +467,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             <button className="primary" onClick={() => void services.connection.connect()} data-signin-button>
               Sign in
             </button>
-            <p className="faint">Your browser opens to sign in with your Code Artworks account.</p>
+            <p className="faint">Your browser opens to sign in with your Blitframe account.</p>
           </>
         )}
         <p className="signin-local">Export and Import work on this computer without signing in.</p>
