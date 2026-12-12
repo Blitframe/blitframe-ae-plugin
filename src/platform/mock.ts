@@ -862,8 +862,8 @@ export function createMockServices(params: URLSearchParams): Services {
     copyText,
     theme: () => (light ? { background: 'rgb(232,232,232)', light: true } : { background: 'rgb(35,35,35)', light: false }),
     onThemeChange: () => undefined,
-    siteUrl: 'https://codeartworks.com',
-    helpUrl: 'https://codeartworks.com/docs/blitframe/after-effects',
+    siteUrl: 'https://blitframe.com',
+    helpUrl: 'https://blitframe.com/docs/blitframe/after-effects',
     agentSignIn: () => undefined,
     agents: async () => {
       await sleep(150);
@@ -958,7 +958,7 @@ export function createMockServices(params: URLSearchParams): Services {
       };
     },
     checkUpdate: async () =>
-      params.get('update') ? { version: params.get('update')!, page: 'https://codeartworks.com/docs/blitframe/after-effects' } : null,
+      params.get('update') ? { version: params.get('update')!, page: 'https://blitframe.com/docs/blitframe/after-effects' } : null,
   };
 
   const auto = params.get('auto');

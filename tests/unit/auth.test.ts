@@ -2,10 +2,10 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ServiceConfig } from '../../src/core/auth/config';
+import { LEGACY, PRODUCTION, type ServiceConfig } from '../../src/core/auth/config';
 import { withFileLock } from '../../src/core/auth/lock';
 import { listenForCallback } from '../../src/core/auth/loopback';
-import { readIdToken } from '../../src/core/auth/oidc';
+import { discover, productionService, readIdToken } from '../../src/core/auth/oidc';
 import { codeChallenge, randomToken } from '../../src/core/auth/pkce';
 import { memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
 import { Connection, type ConnectionState } from '../../src/core/auth/session';
@@ -32,6 +32,32 @@ function idToken(claims: Record<string, unknown>): string {
   const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
   return enc({ alg: 'RS256' }) + '.' + enc(claims) + '.sig';
 }
+
+describe('production domain transition', () => {
+  const metadata = (issuer: string, tokenEndpoint = issuer + 'connect/token') => ({
+    status: 200,
+    headers: {},
+    body: Buffer.from(JSON.stringify({ issuer, authorization_endpoint: issuer + 'connect/authorize', token_endpoint: tokenEndpoint })),
+  });
+
+  it('uses only the new service pair when the new issuer is live', async () => {
+    const selected = await productionService(async (request) => {
+      expect(request.url).toBe('https://app.blitframe.com/.well-known/openid-configuration');
+      expect(request.body).toBeUndefined();
+      return metadata(PRODUCTION.issuer);
+    });
+    expect(selected.apiBase).toBe('https://api.blitframe.com/v1');
+    expect(selected.consoleBase).toBe('https://app.blitframe.com/blitframe');
+  });
+
+  it('keeps the old service pair until the alias advertises the new issuer', async () => {
+    expect(await productionService(async () => metadata(LEGACY.issuer))).toBe(LEGACY);
+  });
+
+  it('rejects a discovery document that sends a legacy token to the new domain', async () => {
+    await expect(discover(async () => metadata(LEGACY.issuer, PRODUCTION.issuer + 'connect/token'), LEGACY)).rejects.toThrow('another origin');
+  });
+});
 
 describe('PKCE', () => {
   it('makes a 43-character verifier and its S256 challenge (RFC 7636 appendix B)', () => {

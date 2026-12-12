@@ -13,12 +13,20 @@ export interface ServiceConfig {
 
 const scopes = ['openid', 'email', 'profile', 'offline_access', 'blitframe.projects'];
 
-export const PRODUCTION: ServiceConfig = {
+export const LEGACY: ServiceConfig = {
   issuer: 'https://app.codeartworks.com/',
   clientId: 'blitframe-after-effects',
   scopes,
   apiBase: 'https://blitframe.codeartworks.com/v1',
   consoleBase: 'https://app.codeartworks.com/blitframe',
+};
+
+export const PRODUCTION: ServiceConfig = {
+  issuer: 'https://app.blitframe.com/',
+  clientId: 'blitframe-after-effects',
+  scopes,
+  apiBase: 'https://api.blitframe.com/v1',
+  consoleBase: 'https://app.blitframe.com/blitframe',
 };
 
 export const LOCAL: ServiceConfig = {

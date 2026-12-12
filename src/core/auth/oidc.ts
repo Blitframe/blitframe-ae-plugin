@@ -1,5 +1,5 @@
 import type { HttpClient } from '../net/http';
-import type { ServiceConfig } from './config';
+import { LEGACY, PRODUCTION, type ServiceConfig } from './config';
 
 // The platform's OpenID Connect endpoints, and the token requests a public client makes: no secret, PKCE on the code, the refresh token
 // rotated by the server on every use.
@@ -31,11 +31,31 @@ export class OAuthError extends Error {
   }
 }
 
-export async function discover(http: HttpClient, config: ServiceConfig): Promise<Discovery> {
-  const res = await http({ method: 'GET', url: config.issuer + '.well-known/openid-configuration', headers: { Accept: 'application/json' } });
+// Only a public discovery request crosses domains. Never carry tokens or endpoint URLs over from the probe.
+export async function productionService(http: HttpClient): Promise<ServiceConfig> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    await discover(http, PRODUCTION, controller.signal);
+    return PRODUCTION;
+  } catch {
+    // The alias advertises the old issuer before cutover. Legacy login independently verifies its own discovery document.
+    return LEGACY;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function discover(http: HttpClient, config: ServiceConfig, signal?: AbortSignal): Promise<Discovery> {
+  const res = await http({ method: 'GET', url: config.issuer + '.well-known/openid-configuration', headers: { Accept: 'application/json' }, signal });
   if (res.status !== 200) throw new OAuthError('discovery_failed', 'The sign-in server could not be reached (' + res.status + ').');
   const doc = JSON.parse(res.body.toString('utf8')) as Discovery;
   if (doc.issuer !== config.issuer) throw new OAuthError('issuer_mismatch', 'The sign-in server named another issuer.');
+  for (const endpoint of [doc.authorization_endpoint, doc.token_endpoint, doc.revocation_endpoint ?? config.issuer]) {
+    const url = new URL(endpoint);
+    if (url.origin !== new URL(config.issuer).origin || url.username || url.password)
+      throw new OAuthError('issuer_mismatch', 'The sign-in server named an endpoint on another origin.');
+  }
   return doc;
 }
 

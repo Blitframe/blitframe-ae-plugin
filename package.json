@@ -1,7 +1,7 @@
 {
   "name": "blitframe-ae-plugin",
   "private": true,
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "Blitframe for After Effects: export compositions to Blitframe and import Blitframe projects back.",
   "license": "MIT",
   "type": "module",

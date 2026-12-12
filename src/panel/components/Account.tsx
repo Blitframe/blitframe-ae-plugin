@@ -21,7 +21,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
   };
   const disconnect = async () => {
     const { revoked } = await connection.disconnect();
-    onNote(revoked ? null : 'Disconnected here. If it still shows under Account › Security › Connected apps on codeartworks.com, remove it there.');
+    onNote(revoked ? null : 'Disconnected here. If it still shows under Account › Security › Connected apps on blitframe.com, remove it there.');
   };
 
   const signedIn = state.status === 'signedIn';
@@ -124,7 +124,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
             Help <Icon name="external" />
           </button>
           <button role="menuitem" onClick={run(() => services.openUrl(services.siteUrl))} data-site>
-            codeartworks.com <Icon name="external" />
+            blitframe.com <Icon name="external" />
           </button>
           <button role="menuitem" disabled>
             Blitframe for After Effects

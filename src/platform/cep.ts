@@ -3,6 +3,7 @@ import CSInterface, { SystemPath } from './cep/csinterface';
 import type { CompositionList, ExportCheck, ImportPayload, ImportResult, InstalledFonts, SelectedProperty } from '../shared/bridge';
 import { extensionId } from '../shared/ids';
 import { LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
+import { productionService } from '../core/auth/oidc';
 import { chooseSecretStore } from '../core/auth/secretStore';
 import { Connection } from '../core/auth/session';
 import { BlitframeApi } from '../core/blitframe/api';
@@ -27,8 +28,8 @@ import type { HostApi, Services } from '../panel/services';
 import { copyText } from './clipboard';
 import { readCompositions } from './compositions';
 
-const SITE_URL = 'https://codeartworks.com';
-const HELP_URL = 'https://codeartworks.com/docs/blitframe/after-effects';
+const SITE_URL = 'https://blitframe.com';
+const HELP_URL = 'https://blitframe.com/docs/blitframe/after-effects';
 
 // U+2028 and U+2029 are valid in JSON strings but end a string literal in ExtendScript's ES3 parser.
 function scriptLiteral(value: unknown): string {
@@ -136,13 +137,16 @@ export async function createCepServices(): Promise<Services> {
   };
 
   const release = __BLITFRAME_RELEASE__;
-  const service: ServiceConfig = release ? PRODUCTION : LOCAL;
   const hostVersion = await call<string>('hostVersion').catch(() => 'unknown');
   const version = String(cs.getExtensions?.([extensionId])?.[0]?.version ?? '') || readVersion(node, root);
   const http = createHttp(node, 'BlitframeAfterEffects/' + version + ' (After Effects ' + hostVersion + '; ' + node.os.platform() + ')');
   const appData = process.env.APPDATA ?? node.path.join(node.os.homedir(), 'AppData', 'Roaming');
   const stateFolder = node.path.join(appData, 'CodeArtworks', 'Blitframe for After Effects');
-  const tokenFile = node.path.join(stateFolder, release ? 'connection.dat' : 'connection.dev.dat');
+  const service: ServiceConfig = release ? await productionService(http) : LOCAL;
+  const tokenFile = node.path.join(
+    stateFolder,
+    !release ? 'connection.dev.dat' : service === PRODUCTION ? 'connection.blitframe.dat' : 'connection.dat',
+  );
   const connection = new Connection({
     node,
     http,
