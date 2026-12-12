@@ -284,12 +284,11 @@ mark {
   width: 28px;
   height: 20px;
   margin: 0 6px;
-  border-radius: 3px;
-  background: #f4f5f0 url('./components/blitframe-mark.png?inline') center / 88% auto no-repeat;
+  background: url('./components/blitframe-mark-dark.png?inline') center / 88% auto no-repeat;
   user-select: none;
 }
 :root.light .mark {
-  background-color: transparent;
+  background-image: url('./components/blitframe-mark.png?inline');
 }
 .mark.large {
   width: 56px;
