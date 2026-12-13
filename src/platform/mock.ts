@@ -957,8 +957,7 @@ export function createMockServices(params: URLSearchParams): Services {
             : undefined,
       };
     },
-    checkUpdate: async () =>
-      params.get('update') ? { version: params.get('update')!, page: 'https://blitframe.com/docs/after-effects' } : null,
+    checkUpdate: async () => (params.get('update') ? { version: params.get('update')!, page: 'https://blitframe.com/docs/after-effects' } : null),
   };
 
   const auto = params.get('auto');
