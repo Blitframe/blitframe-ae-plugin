@@ -324,6 +324,7 @@ export function createMockServices(params: URLSearchParams): Services {
   );
   const large = params.get('large') === '1';
   let previewFailure = params.get('previewFails') === '1';
+  let versionsFailure = params.get('versionsFail') === '1';
   if (large) {
     for (let i = 1; i <= 2000; i++) library.push({ family: 'Sample ' + i, style: 'Regular', slug: 'sample-' + i });
     for (let i = 1; i <= 2000; i++) projects.push({ ...projects[0], id: 'big-' + i, name: 'Library ' + i, thumbnailUrl: null });
@@ -638,6 +639,10 @@ export function createMockServices(params: URLSearchParams): Services {
       },
       listVersions: async (projectId, _variation, _signal, query) => {
         await sleep(200);
+        if (versionsFailure && !_signal?.aborted) {
+          versionsFailure = false;
+          throw new Error('Connection failed');
+        }
         const q = query?.q?.toLowerCase();
         const base = baseVersions(projectId);
         const history =

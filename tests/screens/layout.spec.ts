@@ -119,6 +119,13 @@ const SCREENS: Screen[] = [
   },
   { name: 'blitframe-linked', state: 'blitframe&tab=blitframe&linked=1&ad=1' },
   {
+    name: 'blitframe-versions-failed',
+    state: 'blitframe&tab=blitframe&linked=1&ad=1&versionsFail=1',
+    reach: async (page) => {
+      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
     name: 'blitframe-chat',
     state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1',
     reach: async (page) => {

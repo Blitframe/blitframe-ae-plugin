@@ -63,7 +63,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [savedHeight, setSavedHeight] = useStored('blitframe.listHeight', LIST_HEIGHT);
   const [stored, setStored] = useStored<(AdRef & { workspaceId: string }) | null>('blitframe.openAd', null);
   const [drag, setDrag] = useState<number | null>(null);
-  const [versions, setVersions] = useState<{ key: string; page: Page<Version> } | null>(null);
+  const [versions, setVersions] = useState<{ key: string; page: Page<Version> | null } | null>(null);
   const [versionsTick, setVersionsTick] = useState(0);
   const [homeTick, setHomeTick] = useState(0);
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
@@ -215,11 +215,17 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       .then((page) => {
         if (!controller.signal.aborted) setVersions({ key: adKey, page });
       })
-      .catch((err) => !controller.signal.aborted && console.warn('versions: ' + errorMessage(err)));
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        console.warn('versions: ' + errorMessage(err));
+        // Keep a loaded page usable when only a background refresh failed.
+        setVersions((current) => (current?.key === adKey && current.page ? current : { key: adKey, page: null }));
+      });
     return () => controller.abort();
   }, [visible, adKey, versionsTick, blitframe]);
 
-  const firstPage = adKey && versions?.key === adKey ? versions.page : null;
+  const currentVersions = versions?.key === adKey ? versions : null;
+  const firstPage = currentVersions?.page ?? null;
   const shownVersions = firstPage?.items ?? null;
   const renders = useRenders(visible && ad ? ad.projectId : null, versionsTick, shownVersions, selected?.id ?? shownVersions?.[0]?.id);
 
@@ -701,8 +707,21 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             projectId={ad.projectId}
             variation={ad.variation}
             firstPage={firstPage}
-            loading={!shownVersions}
-            empty={null}
+            loading={!currentVersions}
+            empty={
+              <p className="error-text" role="alert">
+                Couldn’t load versions.{' '}
+                <button
+                  className="link"
+                  onClick={() => {
+                    setVersions(null);
+                    setVersionsTick((t) => t + 1);
+                  }}
+                >
+                  Retry
+                </button>
+              </p>
+            }
             hereId={hereId}
             selectedId={selected?.id ?? null}
             autoPlay={!!selected?.play}

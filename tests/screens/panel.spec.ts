@@ -411,6 +411,16 @@ test('an unlinked composition finds the exact project and clears it on a differe
   await expect(page.locator('[data-upload-send]')).toBeInViewport();
 });
 
+test('failed versions stop loading and retry the current composition', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&ad=1&versionsFail=1', { width: 620, height: 760 });
+  const side = page.locator('[data-side]');
+  await expect(side.getByRole('alert')).toContainText('Couldn’t load versions');
+  await expect(side.locator('[data-versions-loading]')).toHaveCount(0);
+  await side.getByRole('button', { name: 'Retry' }).click();
+  await expect(side.locator('[data-version="13"]')).toBeVisible();
+  await expect(side.getByRole('alert')).toHaveCount(0);
+});
+
 test('an upload from an open ad adds its next version', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&linked=1&ad=1', { width: 1100, height: 700 });
   await page.locator('[data-versions-upload]').click();
