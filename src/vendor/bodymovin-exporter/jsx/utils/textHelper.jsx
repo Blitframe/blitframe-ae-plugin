@@ -261,6 +261,9 @@ $.__bodymovin.bm_textHelper = (function () {
             }
         }
         //exportMoreOptionsData(layerInfo, layerOb.t.m, frameRate);
+        if (layerInfo.threeDPerChar) {
+            layerOb.t.m.pc3d = 1;
+        }
     }
     
     ob.exportText = exportText;

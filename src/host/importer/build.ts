@@ -647,6 +647,7 @@ function applyLayerProperties(
       var more = aeLayer.property('ADBE Text Properties').property('ADBE Text More Options');
       if (layerData.t.m.g !== undefined) more.property('ADBE Text Anchor Point Option').setValue(layerData.t.m.g);
       if (layerData.t.m.a) applyProperty(more.property('ADBE Text Anchor Point Align'), layerData.t.m.a, frameRate, logger);
+      if (layerData.t.m.pc3d) aeLayer.threeDPerChar = true;
     } catch (e) {
       if (logger) logger.log('  [Warn] Text more options could not be set: ' + e.toString());
     }
