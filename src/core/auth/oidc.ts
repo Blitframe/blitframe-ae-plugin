@@ -1,5 +1,5 @@
 import type { HttpClient } from '../net/http';
-import { LEGACY, PRODUCTION, type ServiceConfig } from './config';
+import type { ServiceConfig } from './config';
 
 // The platform's OpenID Connect endpoints, and the token requests a public client makes: no secret, PKCE on the code, the refresh token
 // rotated by the server on every use.
@@ -28,21 +28,6 @@ export class OAuthError extends Error {
   ) {
     super(description || error);
     this.name = 'OAuthError';
-  }
-}
-
-// Only a public discovery request crosses domains. Never carry tokens or endpoint URLs over from the probe.
-export async function productionService(http: HttpClient): Promise<ServiceConfig> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 2500);
-  try {
-    await discover(http, PRODUCTION, controller.signal);
-    return PRODUCTION;
-  } catch {
-    // The alias advertises the old issuer before cutover. Legacy login independently verifies its own discovery document.
-    return LEGACY;
-  } finally {
-    clearTimeout(timer);
   }
 }
 

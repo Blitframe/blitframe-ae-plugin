@@ -3,9 +3,8 @@ import CSInterface, { SystemPath } from './cep/csinterface';
 import type { CompositionList, ExportCheck, ImportPayload, ImportResult, InstalledFonts, SelectedProperty } from '../shared/bridge';
 import { extensionId } from '../shared/ids';
 import { LEGACY, LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
-import { productionService } from '../core/auth/oidc';
 import { panelSession } from '../core/auth/panelSession';
-import { chooseSecretStore } from '../core/auth/secretStore';
+import { chooseSecretStore, connectionFolder } from '../core/auth/secretStore';
 import { Connection } from '../core/auth/session';
 import { BlitframeApi } from '../core/blitframe/api';
 import { fetchVersion, importFolder } from '../core/blitframe/fetch';
@@ -142,8 +141,7 @@ export async function createCepServices(): Promise<Services> {
   const version = String(cs.getExtensions?.([extensionId])?.[0]?.version ?? '') || readVersion(node, root);
   const http = createHttp(node, 'BlitframeAfterEffects/' + version + ' (After Effects ' + hostVersion + '; ' + node.os.platform() + ')');
   const appData = process.env.APPDATA ?? node.path.join(node.os.homedir(), 'AppData', 'Roaming');
-  // Keep the same file and lock as earlier panels for each issuer. Never copy or rename a rotating token.
-  const stateFolder = node.path.join(appData, 'CodeArtworks', 'Blitframe for After Effects');
+  const stateFolder = connectionFolder(node, appData);
   const primaryFile = node.path.join(stateFolder, 'connection.blitframe.dat');
   const legacyFile = node.path.join(stateFolder, 'connection.dat');
   const adopted = primaryFile + '.used';
@@ -170,10 +168,9 @@ export async function createCepServices(): Promise<Services> {
   };
   // Once the new issuer has been used, a disconnect or a network outage must not reopen an older account.
   const migrated = release && (node.fs.existsSync(primaryFile) || node.fs.existsSync(adopted));
-  const preferred = !release ? LOCAL : migrated ? PRODUCTION : await productionService(http);
   const connection = await panelSession(
-    await openSession(preferred),
-    preferred === PRODUCTION && !migrated && node.fs.existsSync(legacyFile) ? () => openSession(LEGACY) : undefined,
+    await openSession(release ? PRODUCTION : LOCAL),
+    release && !migrated && node.fs.existsSync(legacyFile) ? () => openSession(LEGACY) : undefined,
   );
 
   const exporter = new ExporterSession({
