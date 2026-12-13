@@ -6,6 +6,7 @@ import { LEGACY, PRODUCTION, type ServiceConfig } from '../../src/core/auth/conf
 import { withFileLock } from '../../src/core/auth/lock';
 import { listenForCallback } from '../../src/core/auth/loopback';
 import { discover, productionService, readIdToken } from '../../src/core/auth/oidc';
+import { panelSession } from '../../src/core/auth/panelSession';
 import { codeChallenge, randomToken } from '../../src/core/auth/pkce';
 import { memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
 import { Connection, type ConnectionState } from '../../src/core/auth/session';
@@ -337,6 +338,34 @@ describe('connection', () => {
     expect(second.current.status).toBe('signedIn');
     const tokens = await Promise.all([first.rejected(), second.rejected(), first.rejected(), second.rejected()]);
     expect(tokens.every(Boolean)).toBe(true);
+  });
+
+  it('refreshes a saved panel grant only with its original issuer and connects to the new issuer after disconnect', async () => {
+    const old = await setup();
+    const current = await setup();
+    await old.make().connect();
+    const session = await panelSession({ auth: current.make() }, async () => ({ auth: old.make() }));
+    const states: string[] = [];
+    session.subscribe((s) => states.push(s.status));
+    expect(session.current.status).toBe('signedIn');
+    await expect(session.active.auth.accessToken()).resolves.toBe('at-2');
+    expect([...old.issuer.refreshTokens]).toEqual(['rt-2']);
+    expect([...current.issuer.refreshTokens]).toEqual([]);
+    await expect(session.disconnect()).resolves.toEqual({ revoked: true });
+    expect(old.issuer.revoked).toEqual(['rt-2']);
+    await session.connect();
+    expect([...current.issuer.refreshTokens]).toEqual(['rt-1']);
+    expect([...old.issuer.refreshTokens]).toEqual([]);
+    expect(states).toEqual(['signedOut', 'connecting', 'connecting', 'signedIn']);
+  });
+
+  it('keeps a current panel session without opening the previous credential store', async () => {
+    const current = await setup();
+    await current.make().connect();
+    const session = await panelSession({ auth: current.make() }, async () => {
+      throw new Error('Previous credential store opened');
+    });
+    await expect(session.active.auth.accessToken()).resolves.toBe('at-2');
   });
 
   it('refuses an answer meant for another sign-in', async () => {

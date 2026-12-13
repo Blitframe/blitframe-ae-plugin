@@ -14,5 +14,7 @@ What the panel does with an account:
   manage keys or webhooks, or change the account or workspace.
 - Tokens are stored encrypted for the Windows user (DPAPI) under `%APPDATA%\CodeArtworks\Blitframe for After Effects`, refreshed under
   a file lock so two After Effects versions never race, and revoked on Disconnect.
+- Each sign-in server has a separate encrypted token file and lock. An existing connection stays with its original server until
+  sign-out. The panel prefers a current Blitframe connection and keeps an empty marker after sign-out so an older account stays signed out.
 - All traffic is HTTPS with certificate checks. The panel loads no remote pages or scripts, and shows server text as text.
 - Released packages are signed and timestamped, ship without a debug port, and contain no credentials.

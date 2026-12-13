@@ -2,8 +2,9 @@
 import CSInterface, { SystemPath } from './cep/csinterface';
 import type { CompositionList, ExportCheck, ImportPayload, ImportResult, InstalledFonts, SelectedProperty } from '../shared/bridge';
 import { extensionId } from '../shared/ids';
-import { LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
+import { LEGACY, LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
 import { productionService } from '../core/auth/oidc';
+import { panelSession } from '../core/auth/panelSession';
 import { chooseSecretStore } from '../core/auth/secretStore';
 import { Connection } from '../core/auth/session';
 import { BlitframeApi } from '../core/blitframe/api';
@@ -141,22 +142,39 @@ export async function createCepServices(): Promise<Services> {
   const version = String(cs.getExtensions?.([extensionId])?.[0]?.version ?? '') || readVersion(node, root);
   const http = createHttp(node, 'BlitframeAfterEffects/' + version + ' (After Effects ' + hostVersion + '; ' + node.os.platform() + ')');
   const appData = process.env.APPDATA ?? node.path.join(node.os.homedir(), 'AppData', 'Roaming');
+  // Keep the same file and lock as earlier panels for each issuer. Never copy or rename a rotating token.
   const stateFolder = node.path.join(appData, 'CodeArtworks', 'Blitframe for After Effects');
-  const service: ServiceConfig = release ? await productionService(http) : LOCAL;
-  const tokenFile = node.path.join(
-    stateFolder,
-    !release ? 'connection.dev.dat' : service === PRODUCTION ? 'connection.blitframe.dat' : 'connection.dat',
+  const primaryFile = node.path.join(stateFolder, 'connection.blitframe.dat');
+  const legacyFile = node.path.join(stateFolder, 'connection.dat');
+  const adopted = primaryFile + '.used';
+  const openSession = async (service: ServiceConfig) => {
+    const tokenFile = service === LOCAL ? node.path.join(stateFolder, 'connection.dev.dat') : service === PRODUCTION ? primaryFile : legacyFile;
+    const secrets = await chooseSecretStore(node, tokenFile);
+    if (service === PRODUCTION && secrets.persistent) {
+      const clear = secrets.clear;
+      secrets.clear = () => {
+        // Keep only a non-secret marker when clearing the new grant. Connection holds the file lock.
+        node.fs.writeFileSync(adopted, '', { flag: 'a', mode: 0o600 });
+        return clear();
+      };
+    }
+    const auth = new Connection({
+      node,
+      http,
+      config: service,
+      secrets,
+      lockPath: tokenFile + '.lock',
+      openBrowser: (url) => cs.openURLInDefaultBrowser(url),
+    });
+    return { auth, service, api: new BlitframeApi(http, service.apiBase, auth) };
+  };
+  // Once the new issuer has been used, a disconnect or a network outage must not reopen an older account.
+  const migrated = release && (node.fs.existsSync(primaryFile) || node.fs.existsSync(adopted));
+  const preferred = !release ? LOCAL : migrated ? PRODUCTION : await productionService(http);
+  const connection = await panelSession(
+    await openSession(preferred),
+    preferred === PRODUCTION && !migrated && node.fs.existsSync(legacyFile) ? () => openSession(LEGACY) : undefined,
   );
-  const connection = new Connection({
-    node,
-    http,
-    config: service,
-    secrets: await chooseSecretStore(node, tokenFile),
-    lockPath: tokenFile + '.lock',
-    openBrowser: (url) => cs.openURLInDefaultBrowser(url),
-  });
-  await connection.restore();
-  const api = new BlitframeApi(http, service.apiBase, connection);
 
   const exporter = new ExporterSession({
     host,
@@ -181,31 +199,34 @@ export async function createCepServices(): Promise<Services> {
     exporter,
     connection,
     blitframe: {
-      listFonts: (q, after, signal) => api.listFonts(q, after, signal),
-      listProjects: (query, signal) => api.listProjects({ limit: 50, ...query }, signal),
-      createProject: (name) => api.newProject(name, node.crypto.randomUUID()),
-      getProject: (projectId, signal) => api.getProject(projectId, signal),
-      renameProject: (projectId, name) => api.renameProject(projectId, name),
-      copyProject: (name, fromVersionId) => api.copyProject(name, fromVersionId, node.crypto.randomUUID()),
-      deleteProject: (projectId) => api.deleteProject(projectId),
+      listFonts: (q, after, signal) => connection.active.api.listFonts(q, after, signal),
+      listProjects: (query, signal) => connection.active.api.listProjects({ limit: 50, ...query }, signal),
+      createProject: (name) => connection.active.api.newProject(name, node.crypto.randomUUID()),
+      getProject: (projectId, signal) => connection.active.api.getProject(projectId, signal),
+      renameProject: (projectId, name) => connection.active.api.renameProject(projectId, name),
+      copyProject: (name, fromVersionId) => connection.active.api.copyProject(name, fromVersionId, node.crypto.randomUUID()),
+      deleteProject: (projectId) => connection.active.api.deleteProject(projectId),
       uploadFile: async (path) => {
-        const upload = await uploadFile({ node, http, api }, path, node.path.basename(path));
+        const upload = await uploadFile({ node, http, api: connection.active.api }, path, node.path.basename(path));
         if (upload.status === 'failed') throw new Error(upload.error?.message ?? 'Blitframe refused the file.');
         return upload.id;
       },
       restoreVersion: (projectId, variation, versionId, message) =>
-        api.restoreVersion(projectId, variation, versionId, message, node.crypto.randomUUID()),
-      listVariations: async (projectId, signal) => (await api.listVariations(projectId, signal)).items,
-      listVersions: (projectId, variation, signal, query) => api.listVersions(projectId, variation, query?.before, signal, query?.q, query?.limit),
-      usage: (signal) => api.usage(signal),
-      listRenders: (projectId, signal, versionId, before) => api.listRenders(projectId, signal, versionId, before),
-      render: (versionId) => api.createRender(versionId, node.crypto.randomUUID()),
-      waitRender: (renderId, signal) => api.getRender(renderId, 20, signal),
-      check: (jsonPath, fonts, signal) => checkComposition({ node, api }, jsonPath, fonts, signal),
-      publish: (jsonPath, target, options) => publish({ node, zip, http, api }, jsonPath, target, options),
-      fetch: (versionId, target, options) => fetchVersion({ node, zip, api }, versionId, target, options),
-      projectUrl: (projectId) => projectUrl(service, projectId),
-      consoleUrl: service.consoleBase,
+        connection.active.api.restoreVersion(projectId, variation, versionId, message, node.crypto.randomUUID()),
+      listVariations: async (projectId, signal) => (await connection.active.api.listVariations(projectId, signal)).items,
+      listVersions: (projectId, variation, signal, query) =>
+        connection.active.api.listVersions(projectId, variation, query?.before, signal, query?.q, query?.limit),
+      usage: (signal) => connection.active.api.usage(signal),
+      listRenders: (projectId, signal, versionId, before) => connection.active.api.listRenders(projectId, signal, versionId, before),
+      render: (versionId) => connection.active.api.createRender(versionId, node.crypto.randomUUID()),
+      waitRender: (renderId, signal) => connection.active.api.getRender(renderId, 20, signal),
+      check: (jsonPath, fonts, signal) => checkComposition({ node, api: connection.active.api }, jsonPath, fonts, signal),
+      publish: (jsonPath, target, options) => publish({ node, zip, http, api: connection.active.api }, jsonPath, target, options),
+      fetch: (versionId, target, options) => fetchVersion({ node, zip, api: connection.active.api }, versionId, target, options),
+      projectUrl: (projectId) => projectUrl(connection.active.service, projectId),
+      get consoleUrl() {
+        return connection.active.service.consoleBase;
+      },
     },
     files: {
       exists: (p) => node.fs.existsSync(p),
@@ -274,16 +295,17 @@ export async function createCepServices(): Promise<Services> {
       let inner: RunHandle | null = null;
       const workspaceOf = () => (connection.current.status === 'signedIn' ? connection.current.identity.workspaceId : null);
       const workspace = workspaceOf();
+      const session = connection.active;
       const done = (async () => {
         const relay = await startRelay(
           node,
-          new URL('/mcp', service.apiBase).href,
+          new URL('/mcp', session.service.apiBase).href,
           // A turn works in the workspace it started in; after a switch its calls are turned away rather than land in the other one.
           async () => {
-            if (workspaceOf() !== workspace) throw new Error('The panel switched workspace.');
-            return connection.accessToken();
+            if (connection.active !== session || workspaceOf() !== workspace) throw new Error('The panel switched workspace.');
+            return session.auth.accessToken();
           },
-          () => connection.rejected(),
+          () => session.auth.rejected(),
         );
         try {
           if (cancelled) return;
