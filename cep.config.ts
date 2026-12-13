@@ -4,9 +4,9 @@ import { version } from './package.json';
 // The development build installs beside a released copy under its own id, so both can be open while testing.
 export const release = process.env.BLITFRAME_RELEASE === 'true';
 const id = release ? 'com.blitframe.exporter' : 'com.blitframe.ae.dev';
-const displayName = release ? 'Blitframe Exporter/Importer' : 'Blitframe Exporter/Importer (dev)';
+const displayName = release ? 'Blitframe for After Effects' : 'Blitframe for After Effects (dev)';
 // Installers name the extension's folder after the bundle name, so it holds no character a folder name can't.
-const bundleName = release ? 'Blitframe Exporter and Importer' : 'Blitframe Exporter and Importer (dev)';
+const bundleName = release ? 'Blitframe for After Effects' : 'Blitframe for After Effects (dev)';
 
 const config: CEP_Config = {
   version,

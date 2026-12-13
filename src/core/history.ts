@@ -5,12 +5,13 @@ import type { KeyValueStore } from './store';
 // was last exported, which Blitframe project it goes to; and the recent imports.
 
 export interface ProjectRef {
+  documentId?: string;
   project: string | null;
   projectFolder: string | null;
 }
 
 export function projectKey(p: ProjectRef | null): string {
-  return p && p.projectFolder ? p.projectFolder + '/' + p.project : 'unsaved';
+  return p && p.projectFolder ? p.projectFolder + '/' + p.project : 'unsaved:' + (p?.documentId ?? '');
 }
 
 export interface ExportRecord {
@@ -49,7 +50,8 @@ function trimNewest<T extends { at?: number }>(record: Record<string, T>, max: n
 
 export class History {
   // An unsaved project's composition ids repeat in the next unsaved project, so its records are kept only while the panel is open.
-  private session = new Map<string, unknown>();
+  private sessionExports = new Map<string, ExportRecord>();
+  private sessionLinks = new Map<string, Map<number, BlitframeLink>>();
 
   constructor(private readonly store: KeyValueStore) {}
 
@@ -81,14 +83,13 @@ export class History {
 
   lastExport(project: ProjectRef | null, compId: number, exists: (path: string) => boolean): ExportRecord | null {
     const k = this.key(project, compId);
-    const rec =
-      (k && this.store.get<Record<string, ExportRecord>>('exports', {})[k]) || (this.session.get('export#' + compId) as ExportRecord | undefined);
+    const rec = (k && this.store.get<Record<string, ExportRecord>>('exports', {})[k]) || this.sessionExports.get(projectKey(project) + '#' + compId);
     return rec && exists(rec.path) ? rec : null;
   }
 
   recordExport(project: ProjectRef | null, compId: number, jsonPath: string, at = Date.now(), reportPath: string | null = null): void {
     const rec: ExportRecord = reportPath ? { path: jsonPath, at, reportPath } : { path: jsonPath, at };
-    this.session.set('export#' + compId, rec);
+    this.sessionExports.set(projectKey(project) + '#' + compId, rec);
     const k = this.key(project, compId);
     if (!k) return;
     const all = this.store.get<Record<string, ExportRecord>>('exports', {});
@@ -97,22 +98,52 @@ export class History {
   }
 
   link(project: ProjectRef | null, compId: number, workspaceId: string): BlitframeLink | null {
-    const k = this.key(project, compId);
-    const link =
-      (k && this.store.get<Record<string, BlitframeLink & { at: number }>>('links', {})[k]) ||
-      (this.session.get('link#' + compId) as BlitframeLink | undefined);
-    return link && link.workspaceId === workspaceId ? link : null;
+    return this.linksFor(project, workspaceId)(compId);
+  }
+
+  // Read and parse saved links once when matching a whole AE project against the gallery.
+  linksFor(project: ProjectRef | null, workspaceId: string) {
+    const links = this.store.get<Record<string, BlitframeLink>>('links', {});
+    return (compId: number): BlitframeLink | null => {
+      const k = this.key(project, compId);
+      const link = (k && links[k]) || this.sessionLinks.get(projectKey(project))?.get(compId);
+      return link && link.workspaceId === workspaceId ? link : null;
+    };
+  }
+
+  // Promote links only for the same live document, once, when it first acquires a path.
+  observeProject<T extends ProjectRef>(project: T): T {
+    if (project.projectFolder && project.documentId) {
+      const unsaved = projectKey({ ...project, projectFolder: null });
+      const pending = this.sessionLinks.get(unsaved);
+      if (pending) {
+        this.sessionLinks.delete(unsaved);
+        this.saveLinks(project, pending);
+      }
+    }
+    return project;
   }
 
   setLink(project: ProjectRef | null, compId: number, link: BlitframeLink | null): void {
-    if (link) this.session.set('link#' + compId, link);
-    else this.session.delete('link#' + compId);
-    const k = this.key(project, compId);
-    if (!k) return;
-    const all = this.store.get<Record<string, BlitframeLink & { at: number }>>('links', {});
-    if (link) all[k] = { ...link, at: Date.now() };
-    else delete all[k];
-    this.store.set('links', trimNewest(all, MAX_LINKS));
+    this.saveLinks(project, [[compId, link]]);
+  }
+
+  private saveLinks(project: ProjectRef | null, changes: Iterable<[number, BlitframeLink | null]>): void {
+    const key = projectKey(project);
+    const session = this.sessionLinks.get(key) ?? new Map<number, BlitframeLink>();
+    const all = project?.projectFolder ? this.store.get<Record<string, BlitframeLink & { at: number }>>('links', {}) : null;
+    for (const [id, link] of changes) {
+      if (link) {
+        session.set(id, link);
+        if (all) all[key + '#' + id] = { ...link, at: Date.now() };
+      } else {
+        session.delete(id);
+        if (all) delete all[key + '#' + id];
+      }
+    }
+    if (session.size) this.sessionLinks.set(key, session);
+    else this.sessionLinks.delete(key);
+    if (all) this.store.set('links', trimNewest(all, MAX_LINKS));
   }
 
   recent(): RecentImport[] {

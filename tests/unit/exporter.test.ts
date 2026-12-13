@@ -195,6 +195,29 @@ describe('history', () => {
     history.setLink(project, 7, { projectId: 'p1', projectName: 'Sale', variation: 'main', versionId: 'v1', workspaceId: 'w1' });
     expect(history.link(project, 7, 'w1')?.projectId).toBe('p1');
     expect(history.link(project, 7, 'w2')).toBeNull();
+    const other = { ...project, projectFolder: 'C:/Another' };
+    expect(history.link(other, 7, 'w1')).toBeNull();
+    expect(history.lastExport(other, 7, () => true)).toBeNull();
+    expect(history.link({ project: null, projectFolder: null }, 7, 'w1')).toBeNull();
+    history.setLink(other, 7, { projectId: 'p2', projectName: 'Other', variation: 'main', versionId: 'v2', workspaceId: 'w1' });
+    history.setLink(project, 7, null);
+    expect(history.link(project, 7, 'w1')).toBeNull();
+    expect(history.link(other, 7, 'w1')?.projectId).toBe('p2');
+  });
+
+  it('preserves an imported link on first save without crossing documents or reattaching a cleared link', () => {
+    const store = memoryStore();
+    const history = new History(store);
+    const live = { project: null, projectFolder: null, documentId: 'first' };
+    const saved = { ...project, documentId: live.documentId };
+    const link = { projectId: 'p1', projectName: 'Sale', variation: 'main', versionId: 'v3', workspaceId: 'w1' };
+    history.setLink(live, 7, link);
+    expect(history.link({ ...live, documentId: 'second' }, 7, 'w1')).toBeNull();
+    expect(history.link(history.observeProject({ ...saved, documentId: 'second' }), 7, 'w1')).toBeNull();
+    expect(history.link(history.observeProject(saved), 7, 'w1')).toEqual(expect.objectContaining(link));
+    expect(new History(store).link(project, 7, 'w1')).toEqual(expect.objectContaining(link));
+    history.setLink(saved, 7, null);
+    expect(history.link(history.observeProject(saved), 7, 'w1')).toBeNull();
   });
 
   it('keeps an unsaved project only for the session', () => {

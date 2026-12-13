@@ -2,12 +2,13 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ServiceConfig } from '../../src/core/auth/config';
+import { LEGACY, PRODUCTION, type ServiceConfig } from '../../src/core/auth/config';
 import { withFileLock } from '../../src/core/auth/lock';
 import { listenForCallback } from '../../src/core/auth/loopback';
-import { readIdToken } from '../../src/core/auth/oidc';
+import { discover, readIdToken } from '../../src/core/auth/oidc';
+import { panelSession } from '../../src/core/auth/panelSession';
 import { codeChallenge, randomToken } from '../../src/core/auth/pkce';
-import { memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
+import { connectionFolder, memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
 import { Connection, type ConnectionState } from '../../src/core/auth/session';
 import { createHttp } from '../../src/core/net/http';
 import { fakeServer, json, node, tempDir, type FakeServer } from './support';
@@ -32,6 +33,51 @@ function idToken(claims: Record<string, unknown>): string {
   const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
   return enc({ alg: 'RS256' }) + '.' + enc(claims) + '.sig';
 }
+
+describe('production domain transition', () => {
+  const metadata = (issuer: string, tokenEndpoint = issuer + 'connect/token') => ({
+    status: 200,
+    headers: {},
+    body: Buffer.from(JSON.stringify({ issuer, authorization_endpoint: issuer + 'connect/authorize', token_endpoint: tokenEndpoint })),
+  });
+
+  it('uses Blitframe discovery and API endpoints for new sign-ins', async () => {
+    const doc = await discover(async (request) => {
+      expect(request.url).toBe('https://app.blitframe.com/.well-known/openid-configuration');
+      expect(request.body).toBeUndefined();
+      return metadata(PRODUCTION.issuer);
+    }, PRODUCTION);
+    expect(doc.issuer).toBe(PRODUCTION.issuer);
+    expect(PRODUCTION.apiBase).toBe('https://api.blitframe.com/v1');
+    expect(PRODUCTION.consoleBase).toBe('https://app.blitframe.com/blitframe');
+  });
+
+  it('rejects a legacy issuer during a new sign-in', async () => {
+    await expect(discover(async () => metadata(LEGACY.issuer), PRODUCTION)).rejects.toThrow('another issuer');
+  });
+
+  it('keeps a new profile on Blitframe when an older panel is installed later', () => {
+    const root = tempDir();
+    const folder = path.join(root, 'Blitframe', 'Blitframe for After Effects');
+    expect(connectionFolder(node, root)).toBe(folder);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.mkdirSync(path.join(root, 'CodeArtworks', 'Blitframe for After Effects'), { recursive: true });
+    expect(connectionFolder(node, root)).toBe(folder);
+  });
+
+  it('keeps existing locks and disconnect markers in place for upgraded profiles', () => {
+    const root = tempDir();
+    const folder = path.join(root, 'CodeArtworks', 'Blitframe for After Effects');
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'connection.blitframe.dat.used'), '');
+    expect(connectionFolder(node, root)).toBe(folder);
+    expect(fs.readdirSync(root)).toEqual(['CodeArtworks']);
+  });
+
+  it('rejects a discovery document that sends a legacy token to the new domain', async () => {
+    await expect(discover(async () => metadata(LEGACY.issuer, PRODUCTION.issuer + 'connect/token'), LEGACY)).rejects.toThrow('another origin');
+  });
+});
 
 describe('PKCE', () => {
   it('makes a 43-character verifier and its S256 challenge (RFC 7636 appendix B)', () => {
@@ -275,6 +321,17 @@ describe('connection', () => {
     return { issuer, secrets, make };
   }
 
+  it('can cancel during discovery and immediately retry without the first connection taking over', async () => {
+    const { make, issuer } = await setup();
+    const connection = make();
+    const first = connection.connect();
+    connection.cancelConnect();
+    expect(connection.current.status).toBe('signedOut');
+    await Promise.all([first, connection.connect()]);
+    expect(connection.current.status).toBe('signedIn');
+    expect([...issuer.refreshTokens]).toEqual(['rt-1']);
+  });
+
   it('signs in through the browser, keeps the refresh token and hands out access tokens', async () => {
     const { secrets, make, issuer } = await setup();
     const connection = make();
@@ -282,7 +339,7 @@ describe('connection', () => {
     connection.subscribe((s) => states.push(s.status));
     await connection.connect();
     expect(connection.current).toMatchObject({ status: 'signedIn', identity: { email: 'dana@studio.test', workspaceName: 'Northwind' } });
-    expect(states).toEqual(['connecting', 'signedIn']);
+    expect(states).toEqual(['connecting', 'connecting', 'signedIn']);
     expect(JSON.parse((await secrets.read())!).refreshToken).toBe('rt-1');
     await expect(connection.accessToken()).resolves.toBe('at-1');
     // A 401 refreshes: the old refresh token is spent and a new one kept.
@@ -300,6 +357,34 @@ describe('connection', () => {
     expect(second.current.status).toBe('signedIn');
     const tokens = await Promise.all([first.rejected(), second.rejected(), first.rejected(), second.rejected()]);
     expect(tokens.every(Boolean)).toBe(true);
+  });
+
+  it('refreshes a saved panel grant only with its original issuer and connects to the new issuer after disconnect', async () => {
+    const old = await setup();
+    const current = await setup();
+    await old.make().connect();
+    const session = await panelSession({ auth: current.make() }, async () => ({ auth: old.make() }));
+    const states: string[] = [];
+    session.subscribe((s) => states.push(s.status));
+    expect(session.current.status).toBe('signedIn');
+    await expect(session.active.auth.accessToken()).resolves.toBe('at-2');
+    expect([...old.issuer.refreshTokens]).toEqual(['rt-2']);
+    expect([...current.issuer.refreshTokens]).toEqual([]);
+    await expect(session.disconnect()).resolves.toEqual({ revoked: true });
+    expect(old.issuer.revoked).toEqual(['rt-2']);
+    await session.connect();
+    expect([...current.issuer.refreshTokens]).toEqual(['rt-1']);
+    expect([...old.issuer.refreshTokens]).toEqual([]);
+    expect(states).toEqual(['signedOut', 'connecting', 'connecting', 'signedIn']);
+  });
+
+  it('keeps a current panel session without opening the previous credential store', async () => {
+    const current = await setup();
+    await current.make().connect();
+    const session = await panelSession({ auth: current.make() }, async () => {
+      throw new Error('Previous credential store opened');
+    });
+    await expect(session.active.auth.accessToken()).resolves.toBe('at-2');
   });
 
   it('refuses an answer meant for another sign-in', async () => {

@@ -1,20 +1,25 @@
 import { useEffect, useRef, useState } from 'react';
-import type { Render, Version } from '../../core/blitframe/types';
+import type { Page, Render, Version } from '../../core/blitframe/types';
 import { errorMessage } from '../hooks';
 import { useServices } from '../services';
 
 export type Renders = ReturnType<typeof useRenders>;
 
+const pendingVideo = (r: Render) => r.format !== 'frames' && (r.status === 'queued' || r.status === 'rendering');
+const hasMp4 = (r: Render) => r.format !== 'frames' && r.status === 'succeeded' && !!r.output?.mp4Url;
+
 // An ad's renders from Blitframe, read again until none is queued or rendering.
-export function useRenders(projectId: string | null, tick: number, versions: Version[] | null) {
+export function useRenders(projectId: string | null, tick: number, versions: Version[] | null, selectedId?: string) {
   const { blitframe } = useServices();
-  const [state, setState] = useState<{ projectId: string; list: Render[] } | null>(null);
+  const [state, setState] = useState<{ projectId: string; list: Render[]; more: boolean } | null>(null);
+  const [older, setOlder] = useState<{ versionId: string; list: Render[]; error?: string } | null>(null);
+  const [retryId, setRetryId] = useState(0);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [poke, setPoke] = useState(0);
   const [copied, setCopied] = useState<{ projectId: string; url: string | null } | null>(null);
   const notCopy = useRef<string | null>(null);
   // Versions whose render was asked for and is not in the list yet: each ask is a render of its own, paid for.
-  const starting = useRef(new Set<string>());
+  const starting = useRef(new Map<string, string | null>());
   const [, setStarted] = useState(0);
 
   useEffect(() => {
@@ -36,10 +41,10 @@ export function useRenders(projectId: string | null, tick: number, versions: Ver
     const { signal } = controller;
     void (async () => {
       for (;;) {
-        const list = await blitframe.listRenders(projectId, signal);
+        const { items: list, next } = await blitframe.listRenders(projectId, signal);
         if (signal.aborted) return;
-        for (const id of starting.current) if (list.some((r) => r.versionId === id)) starting.current.delete(id);
-        setState({ projectId, list });
+        for (const r of list) if (r.versionId && starting.current.get(r.versionId) === r.id) starting.current.delete(r.versionId);
+        setState({ projectId, list, more: !!next });
         const pending = list.find((r) => r.status === 'queued' || r.status === 'rendering');
         if (!pending) return;
         await blitframe.waitRender(pending.id, signal);
@@ -48,15 +53,62 @@ export function useRenders(projectId: string | null, tick: number, versions: Ver
     return () => controller.abort();
   }, [projectId, tick, poke, blitframe]);
 
-  const list = projectId && state?.projectId === projectId ? state.list : null;
+  const recent = projectId && state?.projectId === projectId ? state.list : null;
+  // Clicking an older version can reach beyond the project's latest renders. Fetch just its own video.
+  const needsLookup = (id: string) => !recent || (!!state?.more && !recent.some((r) => r.versionId === id && (pendingVideo(r) || hasMp4(r))));
+  const lookup = recent && selectedId && needsLookup(selectedId) ? selectedId : null;
+  useEffect(() => {
+    if (!lookup || !projectId) {
+      setOlder(null);
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      for (;;) {
+        // A batch of frame-only renders may fill several pages. Keep only the newest
+        // failed video while looking for a pending render or a downloadable MP4.
+        let before: string | null = null;
+        let fallback: Render | undefined;
+        let pending: Render | undefined;
+        do {
+          const page: Page<Render> = await blitframe.listRenders(projectId, signal, lookup, before);
+          if (signal.aborted) return;
+          if (page.items.some((r) => starting.current.get(lookup) === r.id)) starting.current.delete(lookup);
+          pending = page.items.find(pendingVideo);
+          const video = pending ?? page.items.find(hasMp4);
+          if (video) {
+            setOlder({ versionId: lookup, list: [video] });
+            break;
+          }
+          fallback ??= page.items.find((r) => r.format !== 'frames');
+          before = page.next;
+          if (!before) setOlder({ versionId: lookup, list: fallback ? [fallback] : [] });
+        } while (before);
+        if (!pending) return;
+        await blitframe.waitRender(pending.id, signal);
+        if (signal.aborted) return;
+      }
+    })().catch((err) => {
+      if (!signal.aborted) setOlder({ versionId: lookup, list: [], error: errorMessage(err) });
+    });
+    return () => controller.abort();
+  }, [lookup, projectId, blitframe, poke, tick, retryId]);
+  const extra = older?.versionId === lookup ? older : null;
+  const list = recent && extra ? [...extra.list, ...recent] : recent;
 
   return {
-    loaded: list !== null,
+    loaded: (id: string) => !needsLookup(id) || (extra?.versionId === id && !extra.error),
+    previewError: extra?.error,
+    retryPreview: () => {
+      setOlder(null);
+      setRetryId((id) => id + 1);
+    },
+    loadingPreview: !!lookup && !extra,
     // A version's video: a render still running, else its newest finished MP4, else its newest render.
     videoOf: (versionId: string): Render | null => {
       const mine = list?.filter((r) => r.versionId === versionId && r.format !== 'frames') ?? [];
-      const running = mine.find((r) => r.status === 'queued' || r.status === 'rendering');
-      return running ?? mine.find((r) => r.status === 'succeeded' && r.output?.mp4Url) ?? mine[0] ?? null;
+      return mine.find(pendingVideo) ?? mine.find(hasMp4) ?? mine[0] ?? null;
     },
     // Until a copy has a video of its own, the version it was copied from lends its poster. That is the copy's first version, or,
     // for a text-fitting source, the second: the copy starts with the source's baseline.
@@ -76,11 +128,12 @@ export function useRenders(projectId: string | null, tick: number, versions: Ver
     starting: (versionId: string) => starting.current.has(versionId),
     render: async (versionId: string) => {
       if (starting.current.has(versionId)) return;
-      starting.current.add(versionId);
+      starting.current.set(versionId, null);
       setStarted((n) => n + 1);
       setErrors((e) => ({ ...e, [versionId]: '' }));
       try {
-        await blitframe.render(versionId);
+        const created = await blitframe.render(versionId);
+        starting.current.set(versionId, created.id);
       } catch (err) {
         starting.current.delete(versionId);
         setErrors((e) => ({ ...e, [versionId]: errorMessage(err) }));

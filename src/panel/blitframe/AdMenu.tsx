@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { Project } from '../../core/blitframe/types';
-import { errorMessage, useMenu } from '../hooks';
+import { Pager, useCursorPage } from '../components/Paging';
+import { useMenu } from '../hooks';
 import { Icon } from '../components/Icon';
 import { useServices } from '../services';
 import type { AdRef } from './chats';
@@ -20,29 +21,21 @@ export function AdMenu({
   ad: AdRef;
   stateOf: (projectId: string) => string | null;
   onPick: (p: Project) => void;
-  onRename: () => void;
+  onRename: (() => void) | null;
   onDuplicate: (() => void) | null;
-  onDelete: () => void;
+  onDelete: (() => void) | null;
   onAll: () => void;
 }) {
   const { blitframe } = useServices();
   const [open, setOpen, root] = useMenu<HTMLDivElement>();
-  const [recent, setRecent] = useState<Project[] | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
-    blitframe
-      .listProjects({}, controller.signal)
-      .then((page) => {
-        setRecent(page.items);
-        setFailed(null);
-      })
-      .catch((err) => !controller.signal.aborted && setFailed(errorMessage(err)));
-    return () => controller.abort();
-  }, [open, blitframe]);
-
+  const [query, setQuery] = useState('');
+  const q = query.trim();
+  const {
+    page,
+    controls,
+    error: failed,
+  } = useCursorPage(open ? q : null, (before, signal) => blitframe.listProjects({ q, before, limit: q ? RECENT : RECENT + 1 }, signal), q ? 180 : 0);
+  const recent = page?.items;
   const others = (recent ?? []).filter((p) => p.id !== ad.projectId).slice(0, RECENT);
   const close = (then: () => void) => () => {
     setOpen(false);
@@ -51,22 +44,42 @@ export function AdMenu({
 
   return (
     <div className="menu-anchor ad-menu" ref={root}>
-      <button className="ad-name" aria-expanded={open} title="Switch ad or rename" onClick={() => setOpen(!open)} data-ad-name>
+      <button
+        className="ad-name"
+        aria-expanded={open}
+        title="Switch composition or rename"
+        onClick={() => {
+          setQuery('');
+          setOpen(!open);
+        }}
+        data-ad-name
+      >
         <span className="ellipsis">{ad.name}</span>
         <Icon name="chevronDown" />
       </button>
       {open && (
         <div className="menu down" role="menu" data-ad-menu>
-          <button role="menuitem" onClick={close(onRename)} data-ad-rename>
-            Rename
-          </button>
+          {onRename && (
+            <button role="menuitem" onClick={close(onRename)} data-ad-rename>
+              Rename
+            </button>
+          )}
           {onDuplicate && (
             <button role="menuitem" onClick={close(onDuplicate)} data-ad-duplicate>
               Duplicate
             </button>
           )}
-          <hr />
-          {!recent && !failed && <span className="menu-note faint">Loading ads…</span>}
+          {(onDuplicate || onRename) && <hr />}
+          <input
+            type="search"
+            aria-label="Search compositions"
+            placeholder="Search"
+            maxLength={200}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {recent && !others.length && q && <span className="menu-note">No other matches</span>}
+          {!recent && !failed && <span className="menu-note faint">Loading compositions…</span>}
           {failed && !recent && <span className="menu-note faint">{failed}</span>}
           {others.map((p) => {
             const state = stateOf(p.id);
@@ -77,14 +90,19 @@ export function AdMenu({
               </button>
             );
           })}
+          {q && <Pager controls={controls} label="matching compositions" />}
           {recent && <hr />}
           <button role="menuitem" onClick={close(onAll)} data-ad-all>
-            All ads
+            All Compositions
           </button>
-          <hr />
-          <button role="menuitem" className="danger-text" onClick={close(onDelete)} data-ad-delete>
-            Delete ad…
-          </button>
+          {onDelete && (
+            <>
+              <hr />
+              <button role="menuitem" className="danger-text" onClick={close(onDelete)} data-ad-delete>
+                Delete Composition…
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

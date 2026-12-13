@@ -1,4 +1,4 @@
-import type { CompositionInfo, CompositionList, ExportCheck, InstalledFonts } from '../shared/bridge';
+import type { CompositionInfo, CompositionList, ExportCheck, InstalledFonts, ProjectFile, ProjectItems } from '../shared/bridge';
 
 // What the panel asks After Effects for besides an export or an import.
 
@@ -29,16 +29,39 @@ function findCompByName(name: string): CompItem | null {
   return found;
 }
 
-export function compositions(): CompositionList {
-  var list: CompositionInfo[] = [];
+// The root folder belongs to this open document. Its handle survives the first Save, unlike the file path.
+var documentRoot: FolderItem;
+var documentId = '';
+
+function projectItems<T>(list: T[]): ProjectItems<T> {
   if (!app.project) {
-    return { project: null, projectFolder: null, activeId: null, items: list };
+    return { project: null, projectFolder: null, activeId: null, itemCount: 0, items: list };
+  }
+  // AE invalidates the previous project's root on close. Even comparing that handle throws.
+  var root = app.project.rootFolder;
+  if (!documentId || !isValid(documentRoot) || documentRoot !== root) {
+    documentRoot = root;
+    documentId = new Date().getTime() + '-' + Math.random();
   }
   var active = activeComp();
-  for (var i = 1; i <= app.project.numItems; i += 1) {
+  var file = app.project.file;
+  return {
+    documentId: documentId,
+    project: file ? file.displayName : null,
+    projectFolder: file ? file.parent.fsName : null,
+    activeId: active ? active.id : null,
+    itemCount: app.project.numItems,
+    items: list,
+  };
+}
+
+export function compositions(first: number, count: number): CompositionList {
+  var result = projectItems<CompositionInfo>([]);
+  var end = Math.min(result.itemCount, first + count - 1);
+  for (var i = first; i <= end; i += 1) {
     var item = app.project.item(i);
     if (item instanceof CompItem) {
-      list.push({
+      result.items.push({
         id: item.id,
         name: item.name,
         width: item.width,
@@ -51,13 +74,29 @@ export function compositions(): CompositionList {
       });
     }
   }
-  var file = app.project.file;
-  return {
-    project: file ? file.displayName : null,
-    projectFolder: file ? file.parent.fsName : null,
-    activeId: active ? active.id : null,
-    items: list,
-  };
+  return result;
+}
+
+// Read source files on demand, including footage that no composition uses.
+export function projectFiles(first: number, count: number): ProjectItems<ProjectFile> {
+  var result = projectItems<ProjectFile>([]);
+  var end = Math.min(result.itemCount, first + count - 1);
+  for (var i = first; i <= end; i += 1) {
+    var item = app.project.item(i);
+    if (!(item instanceof FootageItem) || item.footageMissing) continue;
+    var file = item.file;
+    if (!file || !file.exists) continue;
+    var folder = item.parentFolder;
+    result.items.push({
+      name: item.name,
+      path: file.fsName,
+      folder: folder && folder !== app.project.rootFolder ? folder.name : '',
+      width: item.width,
+      height: item.height,
+      duration: item.mainSource.isStill ? 0 : item.duration,
+    });
+  }
+  return result;
 }
 
 export function openComposition(id: number): boolean {
@@ -109,15 +148,19 @@ export function selectLayer(compName: string, layer: number | string): boolean {
 }
 
 // app.fonts arrived in After Effects 24.0; before it the panel cannot tell which fonts are missing and says so.
-export function installedFonts(): InstalledFonts {
-  if (!app.fonts || !app.fonts.allFonts) {
+export function installedFonts(requested: string[]): InstalledFonts {
+  if (!app.fonts || !app.fonts.getFontsByPostScriptName) {
     return { known: false, names: [] };
   }
   var names: string[] = [];
-  var groups = app.fonts.allFonts;
-  for (var i = 0; i < groups.length; i += 1) {
-    for (var j = 0; j < groups[i].length; j += 1) {
-      names.push(groups[i][j].postScriptName);
+  for (var i = 0; i < requested.length; i += 1) {
+    var faces = app.fonts.getFontsByPostScriptName(requested[i]);
+    if (!faces) continue;
+    for (var j = 0; j < faces.length; j += 1) {
+      if (!faces[j].isSubstitute) {
+        names.push(requested[i]);
+        break;
+      }
     }
   }
   return { known: true, names: names };
@@ -220,7 +263,7 @@ function usedOutside(folder: FolderItem, skipId: number): boolean {
 }
 
 // Layers that use the old composition switch to the new one, which takes its place. An old composition that an earlier import made goes
-// with everything that import made; one made in After Effects goes alone and the new one takes its name, so its own precomps stay.
+// with everything that import made; one made in After Effects goes alone and the imported version keeps its name, so its own precomps stay.
 export function replaceComposition(oldId: number, newId: number, oldFolderId: number | null): boolean {
   var old = findComp(oldId);
   var next = findComp(newId);
@@ -246,7 +289,6 @@ export function replaceComposition(oldId: number, newId: number, oldFolderId: nu
       oldFolder.remove();
     } else {
       // The import's folder moves with the composition, so the link's folder still holds it at the next replace.
-      var name = old.name;
       var imported = next.parentFolder;
       if (imported !== app.project.rootFolder) {
         imported.parentFolder = old.parentFolder;
@@ -254,7 +296,6 @@ export function replaceComposition(oldId: number, newId: number, oldFolderId: nu
         next.parentFolder = old.parentFolder;
       }
       old.remove();
-      next.name = name;
     }
     next.openInViewer();
   } finally {

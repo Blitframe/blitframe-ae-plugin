@@ -31,11 +31,16 @@ export class OAuthError extends Error {
   }
 }
 
-export async function discover(http: HttpClient, config: ServiceConfig): Promise<Discovery> {
-  const res = await http({ method: 'GET', url: config.issuer + '.well-known/openid-configuration', headers: { Accept: 'application/json' } });
+export async function discover(http: HttpClient, config: ServiceConfig, signal?: AbortSignal): Promise<Discovery> {
+  const res = await http({ method: 'GET', url: config.issuer + '.well-known/openid-configuration', headers: { Accept: 'application/json' }, signal });
   if (res.status !== 200) throw new OAuthError('discovery_failed', 'The sign-in server could not be reached (' + res.status + ').');
   const doc = JSON.parse(res.body.toString('utf8')) as Discovery;
   if (doc.issuer !== config.issuer) throw new OAuthError('issuer_mismatch', 'The sign-in server named another issuer.');
+  for (const endpoint of [doc.authorization_endpoint, doc.token_endpoint, doc.revocation_endpoint ?? config.issuer]) {
+    const url = new URL(endpoint);
+    if (url.origin !== new URL(config.issuer).origin || url.username || url.password)
+      throw new OAuthError('issuer_mismatch', 'The sign-in server named an endpoint on another origin.');
+  }
   return doc;
 }
 

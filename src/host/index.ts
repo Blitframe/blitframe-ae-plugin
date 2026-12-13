@@ -19,6 +19,7 @@ import {
   installedFonts,
   openComposition,
   previewFrame,
+  projectFiles,
   removeImport,
   replaceComposition,
   saveProject,
@@ -48,6 +49,7 @@ function importProject(payload: ImportPayload): ImportResult {
 // Listed one by one, not spread: Babel compiles a spread to helpers that call ES5 methods ExtendScript lacks.
 const functions = {
   compositions: compositions,
+  projectFiles: projectFiles,
   openComposition: openComposition,
   previewFrame: previewFrame,
   selectLayer: selectLayer,

@@ -1,12 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import yazl from 'yazl';
-import { afterEach, describe, expect, it } from 'vitest';
+import { unzip } from '../../src/core/files/package';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 import { ApiError, BlitframeApi, type TokenSource } from '../../src/core/blitframe/api';
 import { fetchVersion } from '../../src/core/blitframe/fetch';
-import { checkComposition, FontLicenseRequired, publish } from '../../src/core/blitframe/publish';
+import { checkComposition, FontLicenseRequired, ImportInterrupted, publish } from '../../src/core/blitframe/publish';
 import { uploadFile } from '../../src/core/blitframe/transfer';
-import { createHttp, HttpCancelled } from '../../src/core/net/http';
+import { createHttp, HttpCancelled, NetworkError } from '../../src/core/net/http';
 import { fakeServer, json, node, tempDir, zip, type FakeServer } from './support';
 
 const http = createHttp(node, 'test');
@@ -219,6 +220,29 @@ function exportFolder(withFonts = false): string {
 }
 
 describe('Blitframe API', () => {
+  it('sends search and cursor parameters without following later pages in the background', async () => {
+    const server = await fakeServer(async (_req, res) => json(res, 200, { items: [], next: 'more' }));
+    servers.push(server);
+    const api = new BlitframeApi(http, server.url + '/v1', tokens(), async () => undefined);
+    const q = 'A & B #2';
+    const before = 'older+/=';
+    await api.listProjects({ q, exact: true, limit: 20, before });
+    await api.listFonts(q, before);
+    await api.listVersions('p1', 'main', before, undefined, q);
+    await api.listRenders('p1', undefined, 'v1', before);
+    expect(
+      server.requests.map((r) => {
+        const url = new URL(r.url, server.url);
+        return [url.pathname, Object.fromEntries(url.searchParams)];
+      }),
+    ).toEqual([
+      ['/v1/projects', { q, exact: 'true', limit: '20', before }],
+      ['/v1/fonts', { q, after: before, limit: '50' }],
+      ['/v1/projects/p1/versions', { variation: 'main', before, q, limit: '50' }],
+      ['/v1/renders', { projectId: 'p1', versionId: 'v1', before, limit: '100' }],
+    ]);
+  });
+
   it('refreshes once on a 401 and repeats the request', async () => {
     const fake = await fakeBlitframe();
     const t = tokens(['stale', 't1']);
@@ -274,6 +298,28 @@ describe('transfers', () => {
 });
 
 describe('publish', () => {
+  it('pins a replacement only in the uploaded copy, keeping the AE declaration and local file', async () => {
+    const fake = await fakeBlitframe();
+    const file = exportFolder();
+    const original = { fName: 'Brand-Bold', fFamily: 'Brand', fStyle: 'Bold' };
+    const content = JSON.stringify({ fonts: { list: [original] } });
+    fs.writeFileSync(file, content);
+    await publish(
+      { node, zip, http, api: fake.api() },
+      file,
+      { kind: 'new', name: 'Sale' },
+      { fontLicenseAccepted: false, replacements: new Map([['Brand-Bold', 'inter-bold']]) },
+    );
+    const folder = tempDir();
+    const packed = path.join(folder, 'download.zip');
+    fs.writeFileSync(packed, fake.uploaded()!);
+    const unpacked = await unzip(node, zip, packed, path.join(folder, 'new'));
+    expect(JSON.parse(fs.readFileSync(path.join(unpacked, 'data.json'), 'utf8')).fonts.list).toEqual([
+      { ...original, blitframeReplacement: 'inter-bold' },
+    ]);
+    expect(fs.readFileSync(file, 'utf8')).toBe(content);
+  });
+
   it('sends an export as a new project and reads back its version', async () => {
     const fake = await fakeBlitframe();
     const steps: string[] = [];
@@ -309,6 +355,32 @@ describe('publish', () => {
       { fontLicenseAccepted: false },
     );
     expect(published.version.id).toBe('v1');
+  });
+
+  it('recovers a lost creation response and interrupted import without repeating the upload', async () => {
+    const fake = await fakeBlitframe({ importAsync: true });
+    const lost = new Set(['/v1/projects', '/v1/projects/p1/package/i1']);
+    const api = new BlitframeApi(
+      async (request) => {
+        const response = await http(request);
+        if (lost.delete(new URL(request.url).pathname)) throw new NetworkError('Lost response');
+        return response;
+      },
+      fake.server.url + '/v1',
+      tokens(),
+    );
+    const options = { fontLicenseAccepted: false };
+    const first = await publish({ node, zip, http, api }, exportFolder(), { kind: 'new', name: 'Sale' }, options).catch((err: unknown) => err);
+    assert(first instanceof ImportInterrupted);
+    const second = await first.resume().catch((err: unknown) => err);
+    assert(second instanceof ImportInterrupted);
+    await expect(second.resume()).resolves.toMatchObject({ projectId: 'p1', version: { id: 'v1' } });
+    const creates = fake.server.requests.filter((r) => r.url === '/v1/projects');
+    expect(creates).toHaveLength(2);
+    expect(creates[0].headers.prefer).toBe('wait=0');
+    expect(creates[0].headers['idempotency-key']).toEqual(creates[1].headers['idempotency-key']);
+    expect(creates[0].body).toEqual(creates[1].body);
+    expect(fake.server.requests.filter((r) => r.url === '/v1/uploads')).toHaveLength(1);
   });
 
   it('updates an existing project', async () => {

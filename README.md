@@ -1,20 +1,31 @@
-# Blitframe exporter/importer extension for After Effects
+# Blitframe for After Effects
 
 This CEP-based After Effects extension lets you export and import AE projects in the LottieFiles format (data.json).
 
 Its exporter is based on the original [Bodymovin extension](https://github.com/bodymovin/bodymovin-extension),
 but includes numerous bug fixes (e.g., proper shape fill and stroke gradient imports) and extended functionality
 tailored to the Blitframe rendering engine. For example, while the original Lottie format, player, and extension
-were built primarily for vector shape animations, the Blitframe exporter and importer support most core Adobe After Effects
+were built primarily for vector shape animations, the Blitframe for After Effects support most core Adobe After Effects
 features—including advanced capabilities not supported by standard Lottie players (e.g., video layers, 3D models, and effects).
 
-For a complete list of [After Effects features](https://codeartworks.com/docs/blitframe/after-effects-support) supported by the Blitframe API, see the related documentation.
+For a complete list of [After Effects features](https://blitframe.com/docs/after-effects-support) supported by the Blitframe API, see the related documentation.
 
-The extension inputs folders and ZIPs on disk, or, once connected with a CodeArtworks account, straight with Blitframe:
-export creates or updates a project, import pulls any version of one.
+Use **Export** and **Import** for files on your computer. Sign in on the **Blitframe** tab to work with online compositions.
 
 - After Effects 2025 (25.0) or later.
 - A CEP panel: React for the panel, ExtendScript (written in TypeScript, compiled to one ES3 file) for After Effects.
+
+## Working with compositions
+
+From **My Compositions**, choose **From Composition** to start a separate Blitframe composition at version 1, even if the After Effects
+composition already has a link. To add a version, open the destination composition first and check **Send to** before confirming.
+
+Chat opens while the composition uploads. You can leave the chat and come back, or send prompts that will run in order once the upload
+succeeds. If it fails, the prompts stay on hold. Choose **Retry upload** to try again or **Check status** if Blitframe may already
+have received the composition. Keep the panel open until the upload finishes. Closing or reloading the panel clears waiting prompts.
+
+In chat, choose **+ Files** and **From After Effects project** to browse footage, including files outside the composition. Click a
+thumbnail to preview the file locally. Select the files you want and choose **Add files** to upload them.
 
 ## Dev environment setup (for those who plan to extend the functionality or contribute)
 
@@ -34,22 +45,22 @@ reg add HKCU\Software\Adobe\CSXS.12 /v PlayerDebugMode /t REG_SZ /d 1 /f
 
 ## Commands
 
-| Command                  | What it does                                                                                                     |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `npm run dev`            | The panel in a browser with a stand-in for After Effects and Blitframe: `http://localhost:3000/panel/index.html` |
-| `npm run build`          | The development build in `dist/cep`, linked into After Effects as **Window > Extensions > Blitframe (dev)**      |
-| `npm test`               | Unit tests (Vitest): sign-in, API client, uploads, ZIPs, the exporter session, expressions                       |
-| `npm run test:screens`   | Every panel screen in dark and light, and each flow, against the stand-in (Playwright)                           |
-| `npm run typecheck`      | Panel and ExtendScript type checks                                                                               |
-| `npm run lint`, `format` | ESLint and Prettier                                                                                              |
-| `npm run corpus`         | The round-trip corpus in After Effects; see `tools/corpus/run.mjs`                                               |
-| `npm run zxp`            | The signed release package in `dist/zxp`                                                                         |
+| Command                  | What it does                                                                                                                  |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `npm run dev`            | The panel in a browser with a stand-in for After Effects and Blitframe: `http://localhost:3000/panel/index.html`              |
+| `npm run build`          | The development build in `dist/cep`, linked into After Effects as **Window > Extensions > Blitframe for After Effects (dev)** |
+| `npm test`               | Unit tests (Vitest): sign-in, API client, uploads, ZIPs, the exporter session, expressions                                    |
+| `npm run test:screens`   | Every panel screen in dark and light, and each flow, against the stand-in (Playwright)                                        |
+| `npm run typecheck`      | Panel and ExtendScript type checks                                                                                            |
+| `npm run lint`, `format` | ESLint and Prettier                                                                                                           |
+| `npm run corpus`         | The round-trip corpus in After Effects; see `tools/corpus/run.mjs`                                                            |
+| `npm run zxp`            | The signed release package in `dist/zxp`                                                                                      |
 
 The stand-in takes `?state=` (`export`, `empty`, `save-notice`, `export-failed`, `blitframe`, `connecting`, `connect-error`,
 `import`, `recent`), `&tab=blitframe|export|import`, `&theme=light`, `&update=<version>` and `&auto=export|import|browse`.
 
 The development build has its own id (`com.blitframe.ae.dev`), so it runs beside an installed release. It signs in against the local
-CodeArtworks stack (`http://localhost:5250`, Blitframe on `http://localhost:5235`); the release signs in against production. Remote
+Blitframe stack (`http://localhost:5250`, Blitframe on `http://localhost:5235`); the release signs in against production. Remote
 debugging is on port 8092.
 
 ## Layout
@@ -82,8 +93,8 @@ git tag v1.2.3 && git push origin v1.2.3
 verifies the package and publishes it as GitHub release `v1.2.3`, with a build provenance attestation. Releases are immutable: their files and tag can never change. The files keep the same names in every
 release, so these links always give the newest:
 
-- https://github.com/CodeArtworks/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
-- https://github.com/CodeArtworks/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp.sha256
+- https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
+- https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp.sha256
 
 Installed panels read the latest release once a day and offer the update.
 
@@ -91,7 +102,7 @@ Installed panels read the latest release once a day and offer the update.
   gradient right.
 - The `release` environment holds the signing secrets, `BLITFRAME_SIGN_CERT_BASE64` (the `.p12`, base64) and
   `BLITFRAME_SIGN_PASSWORD`, and gives them to workflows on `main` and `v*` tags only. Without them nothing is published.
-- To check a download: `gh attestation verify Blitframe-AE.zxp --repo CodeArtworks/blitframe-ae-plugin`.
+- To check a download: `gh attestation verify Blitframe-AE.zxp --repo Blitframe/blitframe-ae-plugin`.
 
 `scripts/github-setup.sh` applies the repository's protections and settings: the `main` ruleset (pull requests with passing checks,
 linear history, no force-push or deletion; admins may push directly), `v*` tags only admins create and nobody moves or deletes, immutable releases, squash merges only,

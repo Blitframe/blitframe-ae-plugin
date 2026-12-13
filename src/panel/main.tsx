@@ -19,7 +19,7 @@ async function services(): Promise<Services> {
     const { createMockServices } = await import('../platform/mock');
     return createMockServices(new URLSearchParams(location.search));
   }
-  throw new Error('Blitframe Exporter/Importer runs inside After Effects.');
+  throw new Error('Blitframe for After Effects runs inside After Effects.');
 }
 
 const root = createRoot(document.getElementById('app')!);

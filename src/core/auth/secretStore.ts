@@ -28,6 +28,13 @@ export function memorySecretStore(): SecretStore {
 
 const ENTROPY = 'Blitframe for After Effects';
 
+// Keep an installed panel's tokens, disconnect marker and locks together across After Effects versions.
+export function connectionFolder(node: Pick<NodeApis, 'fs' | 'path'>, appData: string): string {
+  const current = node.path.join(appData, 'Blitframe', ENTROPY);
+  const previous = node.path.join(appData, 'CodeArtworks', ENTROPY);
+  return node.fs.existsSync(current) || !node.fs.existsSync(previous) ? current : previous;
+}
+
 function powershell(node: Pick<NodeApis, 'childProcess'>, script: string, input: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const encoded = Buffer.from(script, 'utf16le').toString('base64');

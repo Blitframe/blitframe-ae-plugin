@@ -23,9 +23,14 @@ import type { SecretStore } from './secretStore';
 
 export type ConnectionState =
   | { status: 'signedOut' }
-  | { status: 'connecting'; chooseWorkspace: boolean }
+  | { status: 'connecting'; chooseWorkspace: boolean; finishing?: boolean }
   | { status: 'signedIn'; identity: Identity; persistent: boolean }
   | { status: 'error'; message: string };
+
+interface SignInAttempt {
+  previous: ConnectionState;
+  listener?: Loopback;
+}
 
 interface Stored {
   refreshToken: string;
@@ -60,7 +65,7 @@ export class Connection {
   private discovery: Discovery | null = null;
   private access: { token: string; expiresAt: number } | null = null;
   private refreshing: Promise<string> | null = null;
-  private pending: Loopback | null = null;
+  private pending: SignInAttempt | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: ConnectionDeps) {
@@ -91,17 +96,26 @@ export class Connection {
     if (this.state.status === 'connecting') return;
     const previous = this.state;
     const chooseWorkspace = !!options.chooseWorkspace;
+    const attempt: SignInAttempt = { previous };
+    this.pending = attempt;
     this.set({ status: 'connecting', chooseWorkspace });
     const { node, http, config } = this.deps;
     let discovery: Discovery | null = null;
     let unkept: string | null = null;
     try {
       discovery = await this.getDiscovery();
+      if (this.pending !== attempt) return;
       const verifier = randomToken(node);
       const state = randomToken(node);
       const nonce = randomToken(node);
       const loopback = await listenForCallback(node);
-      this.pending = loopback;
+      // A cancellation (or a new attempt) may have won while the listener was starting.
+      void loopback.result.catch(() => undefined);
+      if (this.pending !== attempt) {
+        loopback.close();
+        return;
+      }
+      attempt.listener = loopback;
       this.deps.openBrowser(
         authorizeUrl(discovery, config, {
           redirectUri: loopback.redirectUri,
@@ -112,7 +126,8 @@ export class Connection {
         }),
       );
       const callback = await loopback.result;
-      this.pending = null;
+      if (this.pending !== attempt) return;
+
       if (callback.state !== state) throw new OAuthError('state_mismatch', 'The sign-in answer did not match this sign-in.');
       if (callback.iss !== null && callback.iss !== discovery.issuer)
         throw new OAuthError('issuer_mismatch', 'The sign-in answer came from another server.');
@@ -120,6 +135,7 @@ export class Connection {
         throw new OAuthError(callback.error, callback.error === 'access_denied' ? 'You declined the connection.' : (callback.errorDescription ?? ''));
       }
       if (!callback.code) throw new OAuthError('invalid_response', 'The sign-in answer had no code.');
+      this.set({ status: 'connecting', chooseWorkspace, finishing: true });
       const tokens = await exchangeCode(http, discovery, config, callback.code, loopback.redirectUri, verifier);
       unkept = tokens.refresh_token ?? null;
       if (!tokens.id_token || !tokens.refresh_token) throw new OAuthError('invalid_response', 'The sign-in answer was incomplete.');
@@ -130,6 +146,7 @@ export class Connection {
         return old;
       });
       unkept = null;
+      this.pending = null;
       this.keepAccess(tokens);
       this.set({ status: 'signedIn', identity, persistent: this.deps.secrets.persistent });
       // Switching workspace leaves the old grant behind; it is revoked so Connected apps lists one connection.
@@ -137,20 +154,21 @@ export class Connection {
         revoke(http, discovery, config, replaced.refreshToken).catch(() => undefined);
       }
     } catch (err) {
-      this.pending?.close();
+      if (this.pending !== attempt) return;
+      attempt.listener?.close();
       this.pending = null;
       // A grant the panel cannot keep would stay listed under Connected apps for its whole lifetime.
       if (unkept && discovery) revoke(http, discovery, config, unkept).catch(() => undefined);
-      if ((err as Error).message === 'Cancelled.') {
-        this.set(previous);
-        return;
-      }
       this.set({ status: 'error', message: messageFor(err) });
     }
   }
 
   cancelConnect(): void {
-    this.pending?.close();
+    const attempt = this.pending;
+    if (!attempt || (this.state.status === 'connecting' && this.state.finishing)) return;
+    this.pending = null;
+    attempt.listener?.close();
+    this.set(attempt.previous);
   }
 
   // Revokes the refresh token at the platform, then forgets it; it is forgotten even when the platform cannot be reached.

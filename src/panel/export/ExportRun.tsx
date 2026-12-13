@@ -1,17 +1,19 @@
 import type { CompositionInfo } from '../../shared/bridge';
-import type { Published } from '../../core/blitframe/publish';
+import type { ImportInterrupted, Published } from '../../core/blitframe/publish';
 import type { CompositionCheck } from '../../core/blitframe/types';
 import type { ExportResult } from '../../core/exporter/session';
 import { countBySeverity, type Finding } from '../../core/findings';
 import { totalSize } from '../../core/files/package';
 import { compMeta, formatSize, plural } from '../../core/format';
+import { FontPrompt, type MissingFace } from './FontPrompt';
+import { useSearchPage } from '../components/Paging';
 import { Icon } from '../components/Icon';
 import { useConnection } from '../hooks';
 import { useServices } from '../services';
 
 export type Target = 'blitframe' | 'folder';
 
-export type ResendChoice = 'anyway' | 'withFonts' | 'withoutFonts';
+export type ResendChoice = 'anyway' | { include: boolean; replacements: ReadonlyMap<string, string> };
 
 export interface RunItem {
   comp: CompositionInfo;
@@ -22,8 +24,12 @@ export interface RunItem {
   fraction: number | null;
   result: ExportResult | null;
   published: Published | null;
+  resume?: ImportInterrupted['resume'];
+  importing?: boolean;
+  projectId?: string;
   check: CompositionCheck | null;
   error: string | null;
+  missing?: MissingFace[];
   fix: 'fonts' | 'check' | null;
 }
 
@@ -57,17 +63,15 @@ function counts(item: RunItem): string {
 // Exporting, then Done: one row per composition with what is happening to it, and what to do when sending it needs an answer.
 export function ExportRun({
   run,
-  fontLicense,
-  onFontLicense,
   onResend,
+  onRetryExport,
   onCancel,
   onDone,
   onOpenReport,
 }: {
   run: Run;
-  fontLicense: ReadonlySet<number>;
-  onFontLicense: (index: number, on: boolean) => void;
   onResend: (index: number, choice?: ResendChoice) => void;
+  onRetryExport?: () => void;
   onCancel: () => void;
   onDone: () => void;
   onOpenReport: (path: string) => void;
@@ -78,14 +82,27 @@ export function ExportRun({
   const { files } = services;
   const toBlitframe = run.target === 'blitframe';
   const total = run.items.length;
+  const page = useSearchPage(run.items, 'exports', (item) => [item.comp.name, item.state, item.error].join(' '));
   const done = run.items.filter((i) => i.state === 'done').length;
   const current = run.items.find((i) => i.state === 'running');
   const fraction = run.finished
     ? 1
     : (run.items.filter((i) => i.state !== 'waiting' && i.state !== 'running').length + (current?.fraction ?? 0)) / total;
   const asking = run.items.filter((i) => i.state === 'failed' && i.fix === 'fonts').length;
+  const workspace = signedIn ? connection.identity.workspaceId : '';
+  const fontPrompt = (fonts: MissingFace[], index: number) => (
+    <FontPrompt key={workspace} fonts={fonts} onClose={total === 1 ? onDone : undefined} onSend={(choice) => onResend(index, choice)} />
+  );
+  if (run.finished && asking === 1 && total === 1 && signedIn && run.items[0].missing) {
+    return (
+      <section className="view font-screen" data-run="done" data-run-item="failed">
+        {fontPrompt(run.items[0].missing, 0)}
+      </section>
+    );
+  }
   const failed = run.items.filter((i) => i.state === 'failed').length - asking;
   const cancelled = run.items.some((i) => i.state === 'cancelled');
+  const issue = toBlitframe && run.finished && total === 1 && failed ? run.items[0] : null;
 
   const title = run.finished
     ? toBlitframe
@@ -118,20 +135,36 @@ export function ExportRun({
   return (
     <section className="view" data-run={run.finished ? 'done' : 'running'}>
       <div className="run-head">
-        <h2>{title}</h2>
-        <span className="muted ellipsis" title={subtitle}>
-          {subtitle}
-        </span>
-        <span className="right">{done + ' of ' + total + ' done'}</span>
+        {issue ? (
+          <h2 role="alert">{issue.resume ? 'Check upload status' : issue.fix ? 'Review composition' : 'Upload failed'}</h2>
+        ) : (
+          <>
+            <h2>{title}</h2>
+            <span className="muted ellipsis" title={subtitle}>
+              {subtitle}
+            </span>
+            <span className="right">{done + ' of ' + total + ' done'}</span>
+          </>
+        )}
       </div>
-      <div className="run-meter">
-        <div className="meter" role="progressbar" aria-label={title} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fraction * 100)}>
-          <span style={{ width: Math.round(fraction * 100) + '%' }} />
+      {!issue && (
+        <div className="run-meter">
+          <div
+            className="meter"
+            role="progressbar"
+            aria-label={title}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(fraction * 100)}
+          >
+            <span style={{ width: Math.round(fraction * 100) + '%' }} />
+          </div>
         </div>
-      </div>
-      <div className="run-list">
+      )}
+      {page.search}
+      <div className="run-list" key={page.key}>
         <ul className="box">
-          {run.items.map((item, index) => {
+          {page.rows.map(({ item, index }) => {
             const folder = files.dirname(item.jsonPath);
             const summary = counts(item);
             return (
@@ -172,7 +205,13 @@ export function ExportRun({
                       </>
                     )}
                     {item.state === 'failed' &&
-                      (item.fix === 'fonts' ? 'Waiting for you' : toBlitframe && item.result?.ok ? 'Exported, not sent' : 'Failed')}
+                      (item.resume
+                        ? 'Status unknown'
+                        : item.fix === 'fonts'
+                          ? 'Waiting for you'
+                          : toBlitframe && item.result?.ok
+                            ? 'Exported, not sent'
+                            : 'Failed')}
                     {item.state === 'done' && (
                       <>
                         {[
@@ -205,22 +244,21 @@ export function ExportRun({
                 </div>
                 {item.state === 'failed' && (
                   <div className="run-fix">
-                    <p className={item.fix === 'fonts' ? undefined : 'error-text'}>{item.error}</p>
-                    {item.fix === 'fonts' && run.finished && signedIn && (
-                      <>
-                        <label className="run-fix-line">
-                          <input type="checkbox" checked={fontLicense.has(index)} onChange={(e) => onFontLicense(index, e.target.checked)} />
-                          <span>I may upload these fonts to Blitframe</span>
-                        </label>
-                        <button className="primary" disabled={!fontLicense.has(index)} onClick={() => onResend(index, 'withFonts')}>
-                          Send with fonts
-                        </button>
-                        <button onClick={() => onResend(index, 'withoutFonts')}>Send without fonts</button>
-                      </>
+                    {item.fix === 'fonts' && run.finished && signedIn && item.missing ? (
+                      fontPrompt(item.missing, index)
+                    ) : (
+                      <p className="error-text">{item.error}</p>
                     )}
                     {item.fix === 'check' && run.finished && signedIn && <button onClick={() => onResend(index, 'anyway')}>Send anyway</button>}
+                    {onRetryExport && run.finished && (
+                      <button className="primary" onClick={onRetryExport}>
+                        Retry export
+                      </button>
+                    )}
                     {!item.fix && run.finished && toBlitframe && item.result?.ok && signedIn && (
-                      <button onClick={() => onResend(index)}>Send again</button>
+                      <button className={issue ? 'primary' : undefined} onClick={() => onResend(index)}>
+                        {item.resume ? 'Check status' : 'Send again'}
+                      </button>
                     )}
                     {run.finished && toBlitframe && item.result?.ok && !signedIn && (
                       <button disabled={connection.status === 'connecting'} onClick={() => void services.connection.connect()} data-run-connect>
@@ -233,12 +271,13 @@ export function ExportRun({
             );
           })}
         </ul>
+        {page.pager}
       </div>
       <div className="footer">
         <span className="spacer" />
         {run.finished ? (
-          <button className="primary" onClick={onDone} data-run-done>
-            Done
+          <button className={toBlitframe && !done ? undefined : 'primary'} onClick={onDone} data-run-done>
+            {run.items[0]?.resume ? 'Dismiss' : toBlitframe && done === 0 ? 'Cancel upload' : 'Done'}
           </button>
         ) : (
           <button onClick={onCancel} disabled={run.stopping} data-run-cancel>

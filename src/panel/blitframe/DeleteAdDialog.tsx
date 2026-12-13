@@ -29,7 +29,9 @@ export function DeleteAdDialog({
             <Icon name="close" />
           </button>
         </div>
-        <p>Every version, size and video of this ad is deleted with it. This can't be undone. Compositions in After Effects stay as they are.</p>
+        <p>
+          Every version, size and video of this composition is deleted with it. This can't be undone. Compositions in After Effects stay as they are.
+        </p>
         {error && (
           <p className="error" role="alert" data-delete-error>
             {error}
@@ -40,7 +42,7 @@ export function DeleteAdDialog({
             Cancel
           </button>
           <button className="danger" disabled={busy} onClick={onDelete} data-delete-confirm>
-            {busy ? 'Deleting…' : 'Delete ad'}
+            {busy ? 'Deleting…' : 'Delete Composition'}
           </button>
         </div>
       </div>

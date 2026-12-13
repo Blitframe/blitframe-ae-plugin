@@ -25,6 +25,12 @@ const ownFolders = async (page: Page) => {
   await page.locator('[data-project-close]').click();
 };
 
+async function reachFontPrompt(page: Page) {
+  await page.locator('[data-home-upload]').click();
+  await page.locator('[data-upload-send]').click();
+  await page.locator('[data-font-prompt]').waitFor({ timeout: 20_000 });
+}
+
 const SCREENS: Screen[] = [
   { name: 'export-home', state: 'export' },
   { name: 'export-blitframe', state: 'blitframe' },
@@ -103,6 +109,29 @@ const SCREENS: Screen[] = [
   { name: 'blitframe-signed-out', state: 'export&tab=blitframe' },
   { name: 'blitframe-home', state: 'blitframe&tab=blitframe&linked=1' },
   { name: 'blitframe-upload', state: 'blitframe&tab=blitframe&linked=1', reach: go('[data-home-upload]') },
+  { name: 'blitframe-read-failed', state: 'blitframe&tab=blitframe&projectReadError=1', reach: go('[data-home-upload]'), normalOnly: true },
+  {
+    name: 'blitframe-project-files',
+    state: 'blitframe&tab=blitframe&agents=ready&ad=1',
+    reach: async (page) => {
+      await page.locator('[data-chat-add]').click();
+      await page.locator('[data-chat-add-project]').click();
+      await page.locator('[data-project-files] input[type="checkbox"]').first().check();
+      await expect(page.locator('[data-project-files-add]')).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
+    name: 'blitframe-project-preview',
+    state: 'blitframe&tab=blitframe&agents=ready&ad=1',
+    reach: async (page) => {
+      await page.locator('[data-chat-add]').click();
+      await page.locator('[data-chat-add-project]').click();
+      await page.locator('[data-preview-file]').first().click();
+      await expect(page.locator('[data-file-inspector] img')).toBeVisible();
+      await page.locator('[data-file-inspector] input').check();
+      await expect(page.locator('[data-project-files-add]')).toBeInViewport({ ratio: 1 });
+    },
+  },
   {
     name: 'blitframe-new-ad',
     state: 'blitframe&tab=blitframe&agents=ready',
@@ -112,6 +141,13 @@ const SCREENS: Screen[] = [
     },
   },
   { name: 'blitframe-linked', state: 'blitframe&tab=blitframe&linked=1&ad=1' },
+  {
+    name: 'blitframe-versions-failed',
+    state: 'blitframe&tab=blitframe&linked=1&ad=1&versionsFail=1',
+    reach: async (page) => {
+      await expect(page.getByRole('button', { name: 'Retry', exact: true })).toBeInViewport({ ratio: 1 });
+    },
+  },
   {
     name: 'blitframe-chat',
     state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1',
@@ -154,7 +190,7 @@ const SCREENS: Screen[] = [
     state: 'blitframe&tab=blitframe',
     reach: async (page) => {
       await page.locator('[data-ad-card]').first().waitFor();
-      await page.getByLabel('Search ads').fill('winter');
+      await page.getByLabel('Search').fill('winter');
       await page.locator('[data-home-empty]').waitFor();
     },
   },
@@ -240,6 +276,81 @@ const SCREENS: Screen[] = [
     },
   },
   {
+    name: 'font-permission',
+    state: 'blitframe&tab=blitframe&check=font',
+    reach: async (page) => {
+      await reachFontPrompt(page);
+      await expect(page.locator('[data-font-prompt] .font-check')).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('button', { name: /Upload fonts?$/ })).toBeDisabled();
+      await expect(page.getByRole('button', { name: /Replace fonts?$/ })).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
+    name: 'font-review',
+    state: 'blitframe&tab=blitframe&check=font&large=1',
+    normalOnly: true,
+    reach: async (page) => {
+      await reachFontPrompt(page);
+      await expect(page.getByRole('searchbox', { name: 'Search missing fonts' })).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('listitem').first()).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('button', { name: 'Upload fonts' })).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
+    name: 'font-replacement',
+    state: 'blitframe&tab=blitframe&check=font',
+    reach: async (page) => {
+      await reachFontPrompt(page);
+      await page.getByRole('button', { name: /Replace fonts?$/ }).click();
+      await expect(page.getByRole('button', { name: /Use replacements?$/ })).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
+    name: 'font-library',
+    state: 'blitframe&tab=blitframe&check=missing&large=1',
+    reach: async (page) => {
+      await reachFontPrompt(page);
+      await page.getByRole('button', { name: /Replacement for Brand/ }).click();
+      await page.getByRole('button', { name: 'Inter Regular' }).waitFor();
+      await expect(page.getByRole('button', { name: 'Use font' })).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
+    name: 'font-substitution',
+    state: 'blitframe&tab=blitframe&check=font',
+    reach: async (page) => {
+      await reachFontPrompt(page);
+      await page.getByRole('button', { name: /Replace fonts?$/ }).click();
+      await page.getByRole('button', { name: /Use replacements?$/ }).click();
+      await expect(page.locator('.font-warning')).toContainText('substitute font');
+    },
+  },
+  {
+    name: 'blitframe-waiting',
+    state: 'exporting&signedIn=1&tab=blitframe&agents=ready',
+    reach: async (page) => {
+      await page.locator('[data-home-upload]').click();
+      await page.locator('[data-upload-send]').click();
+      await page.locator('[data-chat-input]').fill('Make the title appear a second earlier');
+      await page.locator('[data-chat-send]').click();
+      await page.locator('[data-chat-wait]').waitFor();
+    },
+  },
+  {
+    name: 'blitframe-upload-failed',
+    state: 'send-fails&tab=blitframe&agents=ready',
+    reach: async (page) => {
+      await page.locator('[data-home-upload]').click();
+      await page.locator('[data-upload-send]').click();
+      await page.locator('[data-chat-input]').fill('Make the title appear a second earlier');
+      await page.locator('[data-chat-send]').click();
+      await expect(page.locator('[data-upload-retry]')).toBeInViewport({ ratio: 1 });
+      await expect(page.locator('[data-upload-dismiss]')).toBeInViewport({ ratio: 1 });
+      await expect(page.locator('[data-upload-failure] p').first()).toBeInViewport();
+      await expect(page.locator('[data-chat-wait]')).toBeInViewport({ ratio: 1 });
+    },
+  },
+  {
     name: 'send-failed',
     state: 'send-fails&tab=blitframe',
     reach: async (page) => {
@@ -277,6 +388,7 @@ const SCREENS: Screen[] = [
 ];
 
 const SIZES = [
+  { name: 'minimum', width: 240, height: 320 },
   { name: 'narrow-short', width: 240, height: 420 },
   { name: 'narrow', width: 280, height: 700 },
   { name: 'docked', width: 360, height: 640 },
@@ -309,6 +421,7 @@ function inspect(): Problem[] {
   };
   const scrollParent = (el: Element): Element | null => {
     for (let p = el.parentElement; p; p = p.parentElement) {
+      if (p.matches('dialog:modal')) break;
       const o = getComputedStyle(p).overflowY;
       if (o === 'auto' || o === 'scroll') return p;
     }
@@ -325,6 +438,8 @@ function inspect(): Problem[] {
     const r = el.getBoundingClientRect();
     let { left, right, top, bottom } = r;
     for (let p = el.parentElement; p; p = p.parentElement) {
+      // A native modal lives in the top layer. Ancestors of the dialog cannot clip it.
+      if (p.matches('dialog:modal')) break;
       const s = getComputedStyle(p);
       if (s.overflowX === 'visible' && s.overflowY === 'visible') continue;
       const c = p.getBoundingClientRect();
@@ -382,7 +497,7 @@ function inspect(): Problem[] {
   }
 
   // Menus and notices float over the screen on purpose: only controls on the same layer may not overlap.
-  const floating = (e: Element) => !!e.closest('.menu, .notice, .dialog-backdrop');
+  const floating = (e: Element) => e.closest('.menu, .notice, .dialog-backdrop, dialog:modal');
   const solid = controls.filter((e) => !e.matches('input[type="checkbox"]'));
   for (let i = 0; i < solid.length; i++) {
     for (let j = i + 1; j < solid.length; j++) {
@@ -401,7 +516,7 @@ function inspect(): Problem[] {
   // One lime button at most on a screen, and the bars that hold a screen's actions stay in view.
   // The chat's Send is lime too, as in the mock: it is the chat's own action, beside the screen's main one.
   // A dialog covers the screen, so only its own main button counts; a split button's arrow is half of the button beside it.
-  const modal = document.querySelector('.dialog-backdrop');
+  const modal = document.querySelector('.dialog-backdrop, dialog:modal');
   const primaries = all.filter((e) => e.matches('button.primary:not(.split-more)') && shownArea(e) && (!modal || modal.contains(e)));
   if (primaries.length > 1) problems.push({ kind: 'more than one main button', what: primaries.map(describe).join(' / ') });
   for (const bar of all.filter((e) => e.matches('.toolbar, .footer, .import-foot, .vbar'))) {

@@ -53,7 +53,7 @@ async function run(casesFile, out) {
   try {
     await reloadPanel();
   } catch {
-    console.log(`No panel on debug port ${DEBUG_PORT}; open Window > Extensions > Blitframe (dev) in After Effects.`);
+    console.log(`No panel on debug port ${DEBUG_PORT}; open Window > Extensions > Blitframe for After Effects (dev) in After Effects.`);
   }
   let shown = 0;
   for (;;) {

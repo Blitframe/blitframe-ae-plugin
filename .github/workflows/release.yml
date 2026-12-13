@@ -2,7 +2,7 @@ name: Release
 
 # A version tag (v1.2.3, matching package.json, on a commit in main) becomes a signed release once every check passes. Its files keep
 # the same names in every release, so the website can link to
-#   https://github.com/CodeArtworks/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
+#   https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
 # and always hand out the newest one.
 on:
   push:
@@ -86,6 +86,6 @@ jobs:
         run: |
           gh release create "v$env:VERSION" release/* `
             --target $env:GITHUB_SHA `
-            --title "Blitframe Exporter/Importer $env:VERSION" `
+            --title "Blitframe for After Effects $env:VERSION" `
             --generate-notes `
             --latest

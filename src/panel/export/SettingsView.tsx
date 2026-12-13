@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import type { CompositionInfo, ExporterSettings } from '../../shared/bridge';
 import { exportMode, withExportMode, type ExportMode } from '../../core/exporter/settings';
+import { useSearchPage } from '../components/Paging';
 import { Icon } from '../components/Icon';
 
 const BITRATES = [16, 18, 20, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
@@ -105,6 +106,11 @@ export function SettingsView({
   const opt = (path: Path, title: string, desc: string) => <Option title={title} desc={desc} checked={on(path)} onChange={set(path)} />;
   const mode = exportMode(s);
   const extraList: number[] = s.extraComps?.list ?? [];
+  const extra = useSearchPage(
+    on('extraComps:active') ? comps.filter((c) => c.id !== comp.id) : [],
+    'extra compositions',
+    (c) => c.name + ' ' + c.folder,
+  );
   const props: { id?: number; title: string; value: string }[] = s.metadata?.customProps ?? [];
   const setProps = (next: { title: string; value: string }[]) => setS((prev) => write(prev, 'metadata:customProps', next));
 
@@ -145,10 +151,10 @@ export function SettingsView({
           {opt('guideds', 'Guides', 'Select if you need guide layers to be exported')}
           {opt('extraComps:active', 'Extra comps', 'Select if expressions point to other comps')}
           {on('extraComps:active') && (
-            <div className="extra-comps">
-              {comps
-                .filter((c) => c.id !== comp.id)
-                .map((c) => (
+            <>
+              {extra.search}
+              <div className="extra-comps" key={extra.key}>
+                {extra.rows.map(({ item: c }) => (
                   <label key={c.id}>
                     <input
                       type="checkbox"
@@ -162,7 +168,9 @@ export function SettingsView({
                     {c.name}
                   </label>
                 ))}
-            </div>
+              </div>
+              {extra.pager}
+            </>
           )}
         </div>
 

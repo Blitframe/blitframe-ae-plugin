@@ -1,5 +1,11 @@
 // Blitframe's REST API, as much of it as the panel uses (the /v1 routes a signed-in app may call).
 
+export interface LibraryFace {
+  slug: string;
+  family: string;
+  style: string;
+}
+
 export interface Page<T> {
   items: T[];
   next: string | null;
@@ -43,7 +49,7 @@ export interface CompositionCheck {
   renderable: boolean;
   problems: string[];
   warnings: string[];
-  missingFonts: { name: string; family: string; style: string; path: string }[];
+  missingFonts: { name: string; family: string; style: string; path: string; suggestedSlug?: string | null; suggestedLabel?: string | null }[];
 }
 
 // The workspace's plan and its limits (GET /v1/usage); a null limit is no limit.

@@ -94,7 +94,7 @@ export function useImports(): Imports {
 
   const projectFolder = async (): Promise<string | null> => {
     try {
-      return (await host.compositions()).projectFolder;
+      return (await host.projectInfo()).projectFolder;
     } catch {
       return null;
     }
@@ -135,7 +135,7 @@ export function useImports(): Imports {
     else log(done.outcome || 'Import failed.', 'error');
     if (done.ok && done.compId !== null && origin) {
       try {
-        history.setLink(await host.compositions(), done.compId, {
+        history.setLink(await host.projectInfo(), done.compId, {
           projectId: origin.project.id,
           projectName: origin.project.name,
           variation: origin.variation,
@@ -189,7 +189,7 @@ export function useImports(): Imports {
         onProgress: (p) => setWork((w) => w && { ...w, fraction: p.fraction }),
       });
       const prepared = await checkFolder(services, folder, folder);
-      const name = picked.project.name + ' v' + picked.version.number;
+      const name = picked.version.name || picked.project.name + ' v' + picked.version.number;
       (prepared.check.data as { nm?: string }).nm = name;
       prepared.check.name = name;
       history.remember(prepared.check.name, folder);

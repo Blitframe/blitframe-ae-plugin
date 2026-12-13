@@ -1,5 +1,18 @@
 import { header, type HttpClient, type HttpResponse } from '../net/http';
-import type { CompositionCheck, Multipart, Page, Project, Render, Upload, Usage, Variation, Version, VersionExport, ZipImport } from './types';
+import type {
+  LibraryFace,
+  CompositionCheck,
+  Multipart,
+  Page,
+  Project,
+  Render,
+  Upload,
+  Usage,
+  Variation,
+  Version,
+  VersionExport,
+  ZipImport,
+} from './types';
 
 // Blitframe's REST API with the signed-in person's access token. A 401 refreshes the token once and repeats the request; a 429 waits as
 // the server says, twice at most.
@@ -42,8 +55,27 @@ export class BlitframeApi {
     private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   ) {}
 
-  listProjects(query: { q?: string; before?: string | null; limit?: number } = {}, signal?: AbortSignal): Promise<Page<Project>> {
-    return this.json('GET', '/projects' + queryString({ q: query.q, before: query.before, limit: query.limit }), undefined, { signal });
+  listFonts(q: string, after: string | null, signal?: AbortSignal): Promise<Page<LibraryFace>> {
+    return this.json('GET', '/fonts' + queryString({ q, after, limit: 50 }), undefined, { signal });
+  }
+
+  async attachmentExtensions(signal?: AbortSignal): Promise<string[]> {
+    const { files } = await this.json<{ files: { extension: string; kind: string; fontLicenseRequired?: boolean }[] }>(
+      'GET',
+      '/files/capabilities',
+      undefined,
+      { signal },
+    );
+    return files.filter((f) => f.kind !== 'font' && !f.fontLicenseRequired).map((f) => f.extension.toLowerCase());
+  }
+
+  listProjects(query: { q?: string; exact?: boolean; before?: string | null; limit?: number } = {}, signal?: AbortSignal): Promise<Page<Project>> {
+    return this.json(
+      'GET',
+      '/projects' + queryString({ q: query.q, exact: query.exact ? 'true' : undefined, before: query.before, limit: query.limit }),
+      undefined,
+      { signal },
+    );
   }
 
   getProject(projectId: string, signal?: AbortSignal): Promise<Project> {
@@ -57,7 +89,13 @@ export class BlitframeApi {
     idempotencyKey: string,
     signal?: AbortSignal,
   ): Promise<CreatedProject> {
-    const res = await this.send('POST', '/projects', { name, zipUploadId, fontLicenseAccepted }, { idempotencyKey, signal, timeoutMs: 120_000 });
+    // Get the project id as soon as the import starts, so the gallery can match it to the pending upload.
+    const res = await this.send(
+      'POST',
+      '/projects',
+      { name, zipUploadId, fontLicenseAccepted },
+      { idempotencyKey, signal, wait: 0, timeoutMs: 120_000 },
+    );
     return res.status === 202 ? { import: parse(res) } : { project: parse(res) };
   }
 
@@ -85,8 +123,8 @@ export class BlitframeApi {
     return this.json('GET', '/projects/' + projectId + '/variations' + queryString({ limit: 100 }), undefined, { signal });
   }
 
-  listVersions(projectId: string, variation: string, before?: string | null, signal?: AbortSignal): Promise<Page<Version>> {
-    return this.json('GET', '/projects/' + projectId + '/versions' + queryString({ variation, before, limit: 50 }), undefined, { signal });
+  listVersions(projectId: string, variation: string, before?: string | null, signal?: AbortSignal, q?: string, limit = 50): Promise<Page<Version>> {
+    return this.json('GET', '/projects/' + projectId + '/versions' + queryString({ variation, before, q, limit }), undefined, { signal });
   }
 
   usage(signal?: AbortSignal): Promise<Usage> {
@@ -139,8 +177,8 @@ export class BlitframeApi {
     return this.json('GET', '/versions/' + versionId + '/export/' + exportId, undefined, { wait: waitSeconds, signal });
   }
 
-  listRenders(projectId: string, signal?: AbortSignal): Promise<Page<Render>> {
-    return this.json('GET', '/renders' + queryString({ projectId, limit: 100 }), undefined, { signal });
+  listRenders(projectId: string, signal?: AbortSignal, versionId?: string, before?: string | null): Promise<Page<Render>> {
+    return this.json('GET', '/renders' + queryString({ projectId, versionId, before, limit: 100 }), undefined, { signal });
   }
 
   createRender(versionId: string, idempotencyKey: string, signal?: AbortSignal): Promise<Render> {
@@ -166,7 +204,7 @@ export class BlitframeApi {
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
       // The server holds the answer for up to wait seconds, so the request may take that long plus the trip.
-      if (options.wait) headers.Prefer = 'wait=' + options.wait;
+      if (options.wait !== undefined) headers.Prefer = 'wait=' + options.wait;
       const res = await this.http({
         method,
         url: this.apiBase + path,

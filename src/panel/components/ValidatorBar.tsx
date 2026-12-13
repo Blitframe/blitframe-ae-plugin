@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useSearchPage } from './Paging';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { countBySeverity, type Finding } from '../../core/findings';
 import { plural } from '../../core/format';
 import { useServices } from '../services';
@@ -26,7 +27,12 @@ function Counts({ findings }: { findings: Finding[] }) {
 export function ValidatorBar({ state, open, onToggle }: { state: ValidatorState; open: boolean; onToggle: () => void }) {
   const services = useServices();
   const [copied, setCopied] = useState<'report' | 'ids' | null>(null);
-  const rows = [...state.findings].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]);
+  const rows = useMemo(() => (open ? [...state.findings].sort((a, b) => ORDER[a.severity] - ORDER[b.severity]) : []), [open, state.findings]);
+  const page = useSearchPage(rows, 'findings', (f) => [f.severity, f.comp, f.layer, f.property, f.message].join(' '));
+  const table = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    table.current?.scrollTo({ top: 0 });
+  }, [page.key]);
   const copy = (what: 'report' | 'ids', text: string) => {
     services.copyText(text);
     setCopied(what);
@@ -67,45 +73,49 @@ export function ValidatorBar({ state, open, onToggle }: { state: ValidatorState;
         )}
       </div>
       {open && (
-        <div className="vtable" role="table" aria-label="Validator">
-          {rows.length === 0 ? (
-            <p className="vempty">
-              {state.status === 'idle' ? 'Export a composition to check it.' : state.status === 'checking' ? 'Checking…' : 'Nothing to fix.'}
-            </p>
-          ) : (
-            <>
-              <div className="vrow head colhead" role="row">
-                <span>Severity</span>
-                <span>Comp</span>
-                <span>Layer</span>
-                <span className="wide-only">Property</span>
-                <span>Message</span>
-              </div>
-              {rows.map((f, i) => (
-                <div className="vrow" role="row" key={i}>
-                  <span className={'sev sev-' + f.severity}>{f.severity.toUpperCase()}</span>
-                  <span title={f.comp}>{f.comp}</span>
-                  <span title={f.layer}>
-                    {f.comp && (f.layerIndex ?? f.layer) !== undefined ? (
-                      <button
-                        className="layer"
-                        title="Select this layer in After Effects"
-                        onClick={() => void services.host.selectLayer(f.comp!, f.layerIndex ?? f.layer!)}
-                      >
-                        {f.layer}
-                      </button>
-                    ) : (
-                      f.layer
-                    )}
-                  </span>
-                  <span className="wide-only" title={f.property}>
-                    {f.property}
-                  </span>
-                  <span className="msg">{f.message}</span>
+        <div className="vtable" ref={table}>
+          {page.search}
+          <div role="table" aria-label="Validator">
+            {rows.length === 0 ? (
+              <p className="vempty">
+                {state.status === 'idle' ? 'Export a composition to check it.' : state.status === 'checking' ? 'Checking…' : 'Nothing to fix.'}
+              </p>
+            ) : (
+              <>
+                <div className="vrow head colhead" role="row">
+                  <span>Severity</span>
+                  <span>Comp</span>
+                  <span>Layer</span>
+                  <span className="wide-only">Property</span>
+                  <span>Message</span>
                 </div>
-              ))}
-            </>
-          )}
+                {page.rows.map(({ item: f, index: i }) => (
+                  <div className="vrow" role="row" key={i}>
+                    <span className={'sev sev-' + f.severity}>{f.severity.toUpperCase()}</span>
+                    <span title={f.comp}>{f.comp}</span>
+                    <span title={f.layer}>
+                      {f.comp && (f.layerIndex ?? f.layer) !== undefined ? (
+                        <button
+                          className="layer"
+                          title="Select this layer in After Effects"
+                          onClick={() => void services.host.selectLayer(f.comp!, f.layerIndex ?? f.layer!)}
+                        >
+                          {f.layer}
+                        </button>
+                      ) : (
+                        f.layer
+                      )}
+                    </span>
+                    <span className="wide-only" title={f.property}>
+                      {f.property}
+                    </span>
+                    <span className="msg">{f.message}</span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+          {page.pager}
         </div>
       )}
     </div>

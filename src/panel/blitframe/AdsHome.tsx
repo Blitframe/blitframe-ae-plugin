@@ -2,8 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '../../core/blitframe/types';
 import { ago } from '../../core/format';
 import { Icon } from '../components/Icon';
-import { errorMessage, useMenu } from '../hooks';
+import { Pager, useCursorPage } from '../components/Paging';
+import { useMenu } from '../hooks';
 import { useServices } from '../services';
+import type { AdRef } from './chats';
+import type { Upload } from './UploadTask';
 
 const COLUMN = 180;
 const GAP = 12;
@@ -14,7 +17,6 @@ const shapeOf = (p: { width?: number | null; height?: number | null }) =>
 export interface AdState {
   working: boolean;
   ready: number | null;
-  uploading: string | null;
 }
 
 // The workspace's ads, newest first, with what is going on in each: an agent working, a version that finished while the person was
@@ -23,7 +25,8 @@ export function AdsHome({
   tick,
   stateOf,
   inAfterEffects,
-  newUpload,
+  uploads,
+  onOpenUpload,
   creating,
   onOpen,
   onNew,
@@ -35,7 +38,8 @@ export function AdsHome({
   tick: number;
   stateOf: (projectId: string) => AdState;
   inAfterEffects: Set<string>;
-  newUpload: { name: string; text: string } | null;
+  uploads: Upload[];
+  onOpenUpload: (a: AdRef) => void;
   creating: boolean;
   onOpen: (p: Project) => void;
   onNew: () => void;
@@ -46,9 +50,17 @@ export function AdsHome({
 }) {
   const { blitframe } = useServices();
   const [query, setQuery] = useState('');
-  const [ads, setAds] = useState<{ q: string; list: Project[]; next: string | null } | null>(null);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const q = query.trim();
+  const { page, controls, error, retry } = useCursorPage(
+    tick + '/' + q,
+    (before, signal) => blitframe.listProjects({ q, before }, signal),
+    q ? 200 : 0,
+  );
+  const list = page?.items ?? null;
+  const home = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    home.current?.scrollTo({ top: 0 });
+  }, [q, controls.index]);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [menuOpen, setMenuOpen, menuRoot] = useMenu<HTMLDivElement>();
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -58,38 +70,6 @@ export function AdsHome({
     then();
   };
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const q = query.trim();
-    const timer = setTimeout(() => {
-      blitframe
-        .listProjects({ q: q || undefined }, controller.signal)
-        .then((page) => {
-          setAds({ q, list: page.items, next: page.next });
-          setError(null);
-        })
-        .catch((err) => !controller.signal.aborted && setError(errorMessage(err)));
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [query, tick, blitframe]);
-
-  const list = ads?.list ?? null;
-
-  const loadMore = async () => {
-    if (!ads?.next) return;
-    const from = ads;
-    setMore(true);
-    try {
-      const page = await blitframe.listProjects({ q: from.q || undefined, before: from.next });
-      setAds((now) => (now === from ? { ...from, list: [...from.list, ...page.items], next: page.next } : now));
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-    setMore(false);
-  };
   const grid = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(1);
   useEffect(() => {
@@ -102,15 +82,13 @@ export function AdsHome({
 
   const card = (p: Project) => {
     const s = stateOf(p.id);
-    const sub = s.uploading
-      ? s.uploading
-      : s.working
-        ? 'Working…'
-        : s.ready
-          ? 'Version ' + s.ready + ' ready'
-          : p.headVersionId
-            ? 'Made ' + ago(Date.parse(p.createdAt))
-            : 'No versions yet';
+    const sub = s.working
+      ? 'Working…'
+      : s.ready
+        ? 'Version ' + s.ready + ' ready'
+        : p.headVersionId
+          ? 'Made ' + ago(Date.parse(p.createdAt))
+          : 'No versions yet';
     return (
       <div
         key={p.id}
@@ -121,7 +99,7 @@ export function AdsHome({
       >
         <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(p)) }}>
           {p.thumbnailUrl ? (
-            <img src={p.thumbnailUrl} alt="" />
+            <img loading="lazy" decoding="async" src={p.thumbnailUrl} alt="" />
           ) : (
             <span className="no-thumb" data-no-thumb>
               <Icon name="film" />
@@ -135,7 +113,7 @@ export function AdsHome({
             <input
               className="ad-card-input"
               defaultValue={p.name}
-              aria-label="Ad name"
+              aria-label="Composition name"
               autoFocus
               onClick={(e) => e.stopPropagation()}
               onFocus={(e) => e.target.select()}
@@ -157,8 +135,8 @@ export function AdsHome({
             <button className="ad-text" title={p.name} data-ad-card-open>
               <strong className="ellipsis">{p.name}</strong>
               <span className={'ad-sub ellipsis' + (s.ready && !s.working ? ' accent' : ' muted')}>
-                {(s.working || s.uploading) && <Icon name="spinner" className="spin" />}
-                {s.ready && !s.working && !s.uploading && <span className="dot" />}
+                {s.working && <Icon name="spinner" className="spin" />}
+                {s.ready && !s.working && <span className="dot" />}
                 {sub}
               </span>
             </button>
@@ -189,7 +167,7 @@ export function AdsHome({
               )}
               <hr />
               <button role="menuitem" className="danger-text" onClick={pick(() => onDelete(p))} data-ad-card-delete>
-                Delete ad…
+                Delete Composition…
               </button>
             </div>
           )}
@@ -199,19 +177,20 @@ export function AdsHome({
   };
 
   const cards: { shape: number; node: ReactNode }[] = [];
-  if (newUpload)
+  const pending = uploads.filter((u) => !q || u.ad.name.toLowerCase().includes(q.toLowerCase()));
+  for (const { ad, status, comp } of pending)
     cards.push({
-      shape: 9 / 16,
+      shape: shapeOf(comp),
       node: (
-        <div key="uploading" className="ad-card uploading" data-ad-uploading>
-          <span className="ad-thumb">
-            <Icon name="spinner" className="spin" />
+        <button key={ad.projectId} className="ad-card uploading" onClick={() => onOpenUpload(ad)} data-ad-card={ad.projectId} data-ad-uploading>
+          <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(comp)) }}>
+            {status.paused ? <Icon name="warn" /> : <Icon name="spinner" className="spin" />}
           </span>
           <span className="ad-text">
-            <strong className="ellipsis">{newUpload.name}</strong>
-            <span className="muted ellipsis">{newUpload.text}</span>
+            <strong className="ellipsis">{ad.name}</strong>
+            <span className={status.paused ? 'ellipsis' : 'muted ellipsis'}>{status.text}</span>
           </span>
-        </div>
+        </button>
       ),
     });
   if (!list && !error)
@@ -225,7 +204,8 @@ export function AdsHome({
           </div>
         ),
       });
-  for (const p of list ?? []) cards.push({ shape: shapeOf(p), node: card(p) });
+  for (const p of list ?? [])
+    if (!uploads.some((u) => u.ad.projectId === p.id || u.status.importingProjectId === p.id)) cards.push({ shape: shapeOf(p), node: card(p) });
 
   // Newest first across the top: each card goes to the column that is shortest so far.
   const stacks = Array.from({ length: columns }, () => ({ height: 0, nodes: [] as ReactNode[] }));
@@ -235,63 +215,80 @@ export function AdsHome({
     shortest.height += c.shape + 0.35;
   }
 
-  const none = !!list && list.length === 0 && !newUpload && !ads?.q && !query.trim();
+  const none = !controls.index && !!list && list.length === 0 && !pending.length && !query.trim();
+  const fromLabel = 'From Composition';
+  const newLabel = creating ? 'Creating…' : 'New Composition';
   const actions = (
     <>
-      <button onClick={onUpload} data-home-upload>
+      <button onClick={onUpload} title="Create a new Blitframe composition from After Effects" aria-label={fromLabel} data-home-upload>
         <Icon name="arrowUp" />
-        <span>Upload from After Effects</span>
+        <span className="full-label">{fromLabel}</span>
+        <span className="short-label">From Comp</span>
       </button>
-      <button className="primary" disabled={creating} onClick={onNew} data-home-new>
-        <Icon name="plus" />
-        <span>{creating ? 'Creating…' : 'New ad'}</span>
+      <button className="primary" disabled={creating} onClick={onNew} title={newLabel} aria-label={newLabel} data-home-new>
+        <Icon name={creating ? 'spinner' : 'plus'} />
+        <span className="full-label">{newLabel}</span>
+        <span className="short-label">{creating ? newLabel : 'New Comp'}</span>
       </button>
     </>
   );
 
   return (
-    <div className="home" data-home>
+    <div className="home" ref={home} data-home>
       <div className="home-head">
-        <h1>Ads</h1>
+        <h1 aria-label="My Compositions">
+          <span className="full-label">My Compositions</span>
+          <span className="short-label">My Comps</span>
+        </h1>
         {!none && (
           <>
             <label className="home-search">
               <Icon name="search" />
-              <input type="search" placeholder="Search ads" aria-label="Search ads" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <input
+                type="search"
+                placeholder="Search"
+                aria-label="Search"
+                maxLength={200}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </label>
             <div className="home-actions">{actions}</div>
           </>
         )}
       </div>
-      {error && <p className="error-text home-note">{error}</p>}
-      <div className="home-grid" ref={grid} style={{ gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))' }} aria-busy={!list}>
+      {error && (
+        <p className="error-text home-note">
+          {error}{' '}
+          <button className="link" onClick={retry}>
+            Retry
+          </button>
+        </p>
+      )}
+      <div className="home-grid" ref={grid} style={{ gridTemplateColumns: 'repeat(' + columns + ', minmax(0, 1fr))' }} aria-busy={!list && !error}>
         {stacks.map((s, i) => (
           <div key={i} className="home-column">
             {s.nodes}
           </div>
         ))}
       </div>
-      {ads?.next && (
-        <button className="home-more" disabled={more} onClick={() => void loadMore()} data-home-more>
-          {more ? 'Loading…' : 'Show older ads'}
-        </button>
-      )}
+      <Pager controls={controls} label="compositions" />
       {none && (
         <div className="home-empty" data-home-empty>
           <span className="home-empty-icon">
             <Icon name="film" />
           </span>
-          <h2>No ads yet</h2>
-          <p>Upload a composition from After Effects, or describe a new ad to your AI agent.</p>
+          <h2>No compositions yet</h2>
+          <p>Start with an existing composition or create one with your AI agent.</p>
           <div className="home-actions">{actions}</div>
         </div>
       )}
-      {list && list.length === 0 && !newUpload && !none && (
+      {list && list.length === 0 && !pending.length && !none && (
         <div className="home-empty" data-home-empty>
           <span className="home-empty-icon">
             <Icon name="search" />
           </span>
-          <h2>No ad matches "{ads?.q || query.trim()}"</h2>
+          <h2>No composition matches "{q}"</h2>
           <button onClick={() => setQuery('')} data-home-clear>
             Clear search
           </button>

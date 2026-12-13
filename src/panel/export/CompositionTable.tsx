@@ -1,3 +1,4 @@
+import { Pager, useLocalPage } from '../components/Paging';
 import { useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import type { CompositionInfo } from '../../shared/bridge';
 import { ago, compMeta } from '../../core/format';
@@ -32,6 +33,7 @@ export function CompositionTable(props: CompositionTableProps) {
   const anchor = useRef<number | null>(null);
   const q = query.trim().toLowerCase();
   const shown = comps.filter((c) => (!onlyPicked || picked.has(c.id)) && (!q || c.name.toLowerCase().includes(q)));
+  const page = useLocalPage(shown, q + '/' + onlyPicked);
   const allPicked = shown.length > 0 && shown.every((c) => picked.has(c.id));
 
   const search = (
@@ -146,8 +148,8 @@ export function CompositionTable(props: CompositionTableProps) {
           {props.tools}
         </div>
       )}
-      <div className="comp-list" data-comp-list>
-        {shown.map((c) => {
+      <div className="comp-list" key={q + '/' + page.controls.index} data-comp-list>
+        {page.items.map((c) => {
           const last = lastOf(c);
           const name = (
             <>
@@ -188,6 +190,7 @@ export function CompositionTable(props: CompositionTableProps) {
             </div>
           );
         })}
+        <Pager controls={page.controls} label="export compositions" />
         {!shown.length && (
           <div className="empty">
             <strong>{q ? 'No composition matches "' + query.trim() + '"' : 'No composition is selected'}</strong>

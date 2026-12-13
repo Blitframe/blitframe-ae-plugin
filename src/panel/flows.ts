@@ -62,7 +62,7 @@ export async function checkFolder(services: Services, folder: string, source: st
   let fontsKnown = false;
   if (check.fonts.length) {
     try {
-      const installed = await services.host.installedFonts();
+      const installed = await services.host.installedFonts([...new Set(check.fonts.map((f) => f.name))]);
       fontsKnown = installed.known;
       const names = new Set(installed.names);
       missingFonts = installed.known ? check.fonts.filter((f) => !names.has(f.name)).map((f) => f.name) : [];

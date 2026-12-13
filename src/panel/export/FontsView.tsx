@@ -1,3 +1,4 @@
+import { useSearchPage } from '../components/Paging';
 import { useState } from 'react';
 import type { ExporterFont } from '../../shared/bridge';
 
@@ -23,6 +24,7 @@ export function FontsView({
   onCancel: () => void;
 }) {
   const [list, setList] = useState(fonts);
+  const page = useSearchPage(fonts, 'fonts', (f) => f.fName + ' ' + f.fFamily + ' ' + f.fStyle, 20, 1);
   const set = (index: number, patch: Partial<ExporterFont>) => setList((prev) => prev.map((f, i) => (i === index ? { ...f, ...patch } : f)));
 
   return (
@@ -33,44 +35,49 @@ export function FontsView({
           {comp}
         </span>
       </div>
-      <div className="scroll">
+      {page.search}
+      <div className="scroll" key={page.key}>
         <p className="muted fonts-intro">These fonts are written to data.json. Change a name before the export continues.</p>
-        {list.map((font, index) => (
-          <div className="box font-card" key={font.fName} data-font={font.fName}>
-            <div className="font-name">
-              <strong title={font.fName}>{font.fName}</strong>
-              <span className="muted" title={fonts[index].fFamily + ' ' + fonts[index].fStyle}>
-                {fonts[index].fFamily + ' · ' + fonts[index].fStyle}
-              </span>
-              <select aria-label="Font origin" value={font.origin} onChange={(e) => set(index, { origin: Number(e.target.value) })}>
-                {ORIGINS.map((label, value) => (
-                  <option key={label} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="font-body">
-              <div className="font-fields">
-                {FIELDS.map((field) => (
-                  <label key={field.key}>
-                    <span className="colhead">{field.label}</span>
-                    <input
-                      type="text"
-                      value={font[field.key]}
-                      onChange={(e) => set(index, { [field.key]: e.target.value })}
-                      data-font-field={field.key}
-                    />
-                  </label>
-                ))}
+        {page.rows.map(({ index }) => {
+          const font = list[index];
+          return (
+            <div className="box font-card" key={font.fName} data-font={font.fName}>
+              <div className="font-name">
+                <strong title={font.fName}>{font.fName}</strong>
+                <span className="muted" title={fonts[index].fFamily + ' ' + fonts[index].fStyle}>
+                  {fonts[index].fFamily + ' · ' + fonts[index].fStyle}
+                </span>
+                <select aria-label="Font origin" value={font.origin} onChange={(e) => set(index, { origin: Number(e.target.value) })}>
+                  {ORIGINS.map((label, value) => (
+                    <option key={label} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
               </div>
-              <label className="font-path">
-                <span className="colhead">Font Path</span>
-                <input type="text" value={font.fPath} onChange={(e) => set(index, { fPath: e.target.value })} data-font-field="fPath" />
-              </label>
+              <div className="font-body">
+                <div className="font-fields">
+                  {FIELDS.map((field) => (
+                    <label key={field.key}>
+                      <span className="colhead">{field.label}</span>
+                      <input
+                        type="text"
+                        value={font[field.key]}
+                        onChange={(e) => set(index, { [field.key]: e.target.value })}
+                        data-font-field={field.key}
+                      />
+                    </label>
+                  ))}
+                </div>
+                <label className="font-path">
+                  <span className="colhead">Font Path</span>
+                  <input type="text" value={font.fPath} onChange={(e) => set(index, { fPath: e.target.value })} data-font-field="fPath" />
+                </label>
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
+        {page.pager}
       </div>
       <div className="footer">
         <span className="spacer" />

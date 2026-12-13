@@ -21,26 +21,24 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
   };
   const disconnect = async () => {
     const { revoked } = await connection.disconnect();
-    onNote(revoked ? null : 'Disconnected here. If it still shows under Account › Security › Connected apps on codeartworks.com, remove it there.');
+    onNote(revoked ? null : 'Disconnected here. If it still shows under Account › Security › Connected apps on blitframe.com, remove it there.');
   };
 
   const signedIn = state.status === 'signedIn';
   return (
     <div className="account" ref={root} data-account data-status={state.status}>
+      {state.status === 'connecting' && state.finishing && <Icon name="spinner" className="spin" />}
       {state.status === 'connecting' &&
+        !state.finishing &&
         (compact ? (
-          <button
-            className="chip"
-            title="Finish signing in in the browser page that opened, or click to cancel"
-            onClick={() => connection.cancelConnect()}
-          >
+          <button className="chip" title="Complete sign-in in your browser, or click to cancel" onClick={() => connection.cancelConnect()}>
             <Icon name="spinner" className="spin" />
             <span className="name">Signing in…</span>
             <Icon name="close" />
           </button>
         ) : (
           <>
-            <span className="waiting" title="Finish signing in in the browser page that opened">
+            <span className="waiting" title="Complete sign-in in your browser">
               Signing in…
             </span>
             <button onClick={() => connection.cancelConnect()} title="Cancel signing in">
@@ -49,7 +47,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           </>
         ))}
       {!compact && (state.status === 'signedOut' || state.status === 'error') && (
-        <button onClick={() => connect(false)} title="Sign in with your Code Artworks account" data-connect>
+        <button onClick={() => connect(false)} title="Sign in with your Blitframe account" data-connect>
           Connect
         </button>
       )}
@@ -58,11 +56,13 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           className="chip"
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-label={'Account menu for ' + state.identity.workspaceName}
           title={state.identity.workspaceName + ' · ' + state.identity.email}
           onClick={() => setOpen(!open)}
           data-account-menu
         >
           <span className="dot" aria-hidden="true" />
+          <Icon name="account" className="account-icon" />
           <span className="name">{state.identity.workspaceName || 'Blitframe'}</span>
           <Icon name={open ? 'chevronUp' : 'chevronDown'} />
           {update && <span className="update-dot" title={'Version ' + update.version + ' is available'} data-update-dot />}
@@ -71,7 +71,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
         state.status !== 'connecting' && (
           <button
             className={compact ? 'chip' : 'icon'}
-            aria-label={compact ? undefined : 'Help and version'}
+            aria-label="Help and version"
             title={compact ? 'Not connected to Blitframe' : undefined}
             aria-haspopup="menu"
             aria-expanded={open}
@@ -81,6 +81,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
             {compact && (
               <>
                 <span className="dot off" aria-hidden="true" />
+                <Icon name="account" className="account-icon" />
                 <span className="name">Not connected</span>
               </>
             )}
@@ -126,10 +127,10 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
             Help <Icon name="external" />
           </button>
           <button role="menuitem" onClick={run(() => services.openUrl(services.siteUrl))} data-site>
-            codeartworks.com <Icon name="external" />
+            blitframe.com <Icon name="external" />
           </button>
           <button role="menuitem" disabled>
-            Blitframe Exporter/Importer
+            Blitframe for After Effects
             <span className="version">
               {services.version}
               {services.development ? ' dev' : ''}
