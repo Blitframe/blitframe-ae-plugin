@@ -29,7 +29,7 @@ import { copyText } from './clipboard';
 import { readCompositions } from './compositions';
 
 const SITE_URL = 'https://blitframe.com';
-const HELP_URL = 'https://blitframe.com/docs/blitframe/after-effects';
+const HELP_URL = 'https://blitframe.com/docs/after-effects';
 
 // U+2028 and U+2029 are valid in JSON strings but end a string literal in ExtendScript's ES3 parser.
 function scriptLiteral(value: unknown): string {

@@ -8,7 +8,7 @@ tailored to the Blitframe rendering engine. For example, while the original Lott
 were built primarily for vector shape animations, the Blitframe for After Effects support most core Adobe After Effects
 features—including advanced capabilities not supported by standard Lottie players (e.g., video layers, 3D models, and effects).
 
-For a complete list of [After Effects features](https://blitframe.com/docs/blitframe/after-effects-support) supported by the Blitframe API, see the related documentation.
+For a complete list of [After Effects features](https://blitframe.com/docs/after-effects-support) supported by the Blitframe API, see the related documentation.
 
 The extension inputs folders and ZIPs on disk, or, once connected with a CodeArtworks account, straight with Blitframe:
 export creates or updates a project, import pulls any version of one.

@@ -7,7 +7,7 @@ import type { KeyValueStore } from './store';
 export const REPOSITORY = 'CodeArtworks/blitframe-ae-plugin';
 export const LATEST_RELEASE_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases/latest';
 // The install page, never a link from the response: that page always points at the latest download.
-const PAGE = 'https://blitframe.com/docs/blitframe/after-effects';
+const PAGE = 'https://blitframe.com/docs/after-effects';
 const DAY = 86_400_000;
 
 export interface UpdateInfo {

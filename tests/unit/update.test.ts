@@ -3,7 +3,7 @@ import type { HttpClient, HttpRequest } from '../../src/core/net/http';
 import { memoryStore } from '../../src/core/store';
 import { checkForUpdate, isNewer, LATEST_RELEASE_URL } from '../../src/core/update';
 
-const PAGE = 'https://blitframe.com/docs/blitframe/after-effects';
+const PAGE = 'https://blitframe.com/docs/after-effects';
 
 function http(status: number, body: unknown, calls: { n: number; last?: HttpRequest }): HttpClient {
   return async (request) => {
