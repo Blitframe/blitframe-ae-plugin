@@ -10,7 +10,7 @@ features—including advanced capabilities not supported by standard Lottie play
 
 For a complete list of [After Effects features](https://blitframe.com/docs/after-effects-support) supported by the Blitframe API, see the related documentation.
 
-The extension inputs folders and ZIPs on disk, or, once connected with a CodeArtworks account, straight with Blitframe:
+The extension inputs folders and ZIPs on disk, or, once connected with a Blitframe account, straight with Blitframe:
 export creates or updates a project, import pulls any version of one.
 
 - After Effects 2025 (25.0) or later.
@@ -49,7 +49,7 @@ The stand-in takes `?state=` (`export`, `empty`, `save-notice`, `export-failed`,
 `import`, `recent`), `&tab=blitframe|export|import`, `&theme=light`, `&update=<version>` and `&auto=export|import|browse`.
 
 The development build has its own id (`com.blitframe.ae.dev`), so it runs beside an installed release. It signs in against the local
-CodeArtworks stack (`http://localhost:5250`, Blitframe on `http://localhost:5235`); the release signs in against production. Remote
+Blitframe stack (`http://localhost:5250`, Blitframe on `http://localhost:5235`); the release signs in against production. Remote
 debugging is on port 8092.
 
 ## Layout
@@ -82,8 +82,8 @@ git tag v1.2.3 && git push origin v1.2.3
 verifies the package and publishes it as GitHub release `v1.2.3`, with a build provenance attestation. Releases are immutable: their files and tag can never change. The files keep the same names in every
 release, so these links always give the newest:
 
-- https://github.com/CodeArtworks/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
-- https://github.com/CodeArtworks/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp.sha256
+- https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp
+- https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp.sha256
 
 Installed panels read the latest release once a day and offer the update.
 
@@ -91,7 +91,7 @@ Installed panels read the latest release once a day and offer the update.
   gradient right.
 - The `release` environment holds the signing secrets, `BLITFRAME_SIGN_CERT_BASE64` (the `.p12`, base64) and
   `BLITFRAME_SIGN_PASSWORD`, and gives them to workflows on `main` and `v*` tags only. Without them nothing is published.
-- To check a download: `gh attestation verify Blitframe-AE.zxp --repo CodeArtworks/blitframe-ae-plugin`.
+- To check a download: `gh attestation verify Blitframe-AE.zxp --repo Blitframe/blitframe-ae-plugin`.
 
 `scripts/github-setup.sh` applies the repository's protections and settings: the `main` ruleset (pull requests with passing checks,
 linear history, no force-push or deletion; admins may push directly), `v*` tags only admins create and nobody moves or deletes, immutable releases, squash merges only,

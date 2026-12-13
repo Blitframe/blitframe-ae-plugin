@@ -4,7 +4,7 @@ import type { KeyValueStore } from './store';
 // A ZXP cannot update itself, so the panel looks once a day at the repository's latest release and says when a newer version is out.
 // Each pushed version tag publishes one (.github/workflows/release.yml). Any failure is silent: the check is a courtesy.
 
-export const REPOSITORY = 'CodeArtworks/blitframe-ae-plugin';
+export const REPOSITORY = 'Blitframe/blitframe-ae-plugin';
 export const LATEST_RELEASE_URL = 'https://api.github.com/repos/' + REPOSITORY + '/releases/latest';
 // The install page, never a link from the response: that page always points at the latest download.
 const PAGE = 'https://blitframe.com/docs/after-effects';

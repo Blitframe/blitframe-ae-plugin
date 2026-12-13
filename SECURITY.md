@@ -4,7 +4,7 @@ Report a vulnerability privately with **Report a vulnerability** on this reposit
 https://blitframe.com/#contact. Please do not open a public issue for it.
 
 Every release is built by GitHub Actions from `main`, signed, and published with a build provenance attestation; releases are
-immutable. To check a download: `gh attestation verify Blitframe-AE.zxp --repo CodeArtworks/blitframe-ae-plugin`.
+immutable. To check a download: `gh attestation verify Blitframe-AE.zxp --repo Blitframe/blitframe-ae-plugin`.
 
 What the panel does with an account:
 

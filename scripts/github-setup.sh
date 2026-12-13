@@ -3,7 +3,7 @@
 #   bash scripts/github-setup.sh [owner/name]      (needs gh, signed in as an admin of the repository)
 set -euo pipefail
 
-REPO="${1:-CodeArtworks/blitframe-ae-plugin}"
+REPO="${1:-Blitframe/blitframe-ae-plugin}"
 GH_ACTIONS_APP=15368 # GitHub Actions' app id, so the required checks must come from this repository's workflows
 ADMIN_ROLE=5         # the repository admin role, the only one that may push to main without a pull request
 
