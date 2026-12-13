@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HttpClient, HttpRequest } from '../../src/core/net/http';
 import { memoryStore } from '../../src/core/store';
-import { checkForUpdate, isNewer, LATEST_RELEASE_URL } from '../../src/core/update';
+import { checkForUpdate, isNewer } from '../../src/core/update';
 
 const PAGE = 'https://blitframe.com/docs/after-effects';
 
@@ -20,12 +20,17 @@ describe('update check', () => {
     expect(isNewer('1.9.9', '2.0.0')).toBe(false);
   });
 
+  it('uses the repository ID so changing the GitHub owner does not require following a redirect', async () => {
+    const calls: { n: number; last?: HttpRequest } = { n: 0 };
+    await checkForUpdate(http(200, { tag_name: 'v2.1.57' }, calls), memoryStore(), '2.0.0');
+    expect(calls.last?.url).toBe('https://api.github.com/repositories/1477877757/releases/latest');
+  });
+
   it("reads the version from the repository's latest release and asks again only after a day", async () => {
     const calls: { n: number; last?: HttpRequest } = { n: 0 };
     const store = memoryStore();
     const client = http(200, { tag_name: 'v2.1.57', draft: false, prerelease: false, html_url: 'https://example.com/elsewhere' }, calls);
     expect(await checkForUpdate(client, store, '2.0.0', 1000)).toEqual({ version: '2.1.57', page: PAGE });
-    expect(calls.last?.url).toBe(LATEST_RELEASE_URL);
     expect(await checkForUpdate(client, store, '2.0.0', 2000)).not.toBeNull();
     expect(calls.n).toBe(1);
     await checkForUpdate(client, store, '2.0.0', 1000 + 86_400_001);
