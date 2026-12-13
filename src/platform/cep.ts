@@ -1,6 +1,15 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import CSInterface, { SystemPath } from './cep/csinterface';
-import type { CompositionList, ExportCheck, ImportPayload, ImportResult, InstalledFonts, SelectedProperty } from '../shared/bridge';
+import type {
+  CompositionList,
+  ExportCheck,
+  ImportPayload,
+  ImportResult,
+  InstalledFonts,
+  ProjectFile,
+  ProjectItems,
+  SelectedProperty,
+} from '../shared/bridge';
 import { extensionId } from '../shared/ids';
 import { LEGACY, LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
 import { panelSession } from '../core/auth/panelSession';
@@ -26,7 +35,7 @@ import { localStore } from '../core/store';
 import { writeEmbeddedImages } from '../core/files/embedded';
 import type { HostApi, Services } from '../panel/services';
 import { copyText } from './clipboard';
-import { readCompositions } from './compositions';
+import { readProjectItems } from './compositions';
 
 const SITE_URL = 'https://blitframe.com';
 const HELP_URL = 'https://blitframe.com/docs/after-effects';
@@ -113,7 +122,8 @@ export async function createCepServices(): Promise<Services> {
   const history = new History(store);
   const host: HostApi & ExporterHost = {
     projectInfo: async () => history.observeProject(await call<CompositionList>('compositions', 1, 0)),
-    compositions: async () => history.observeProject(await readCompositions((first, count) => call<CompositionList>('compositions', first, count))),
+    compositions: async () => history.observeProject(await readProjectItems((first, count) => call<CompositionList>('compositions', first, count))),
+    projectFiles: async () => (await readProjectItems((first, count) => call<ProjectItems<ProjectFile>>('projectFiles', first, count))).items,
     openComposition: (id) => call<boolean>('openComposition', id),
     previewFrame: (id, time) => {
       const run = framing.then(() => saveFrame(id, time));
@@ -196,6 +206,7 @@ export async function createCepServices(): Promise<Services> {
     exporter,
     connection,
     blitframe: {
+      attachmentExtensions: (signal) => connection.active.api.attachmentExtensions(signal),
       listFonts: (q, after, signal) => connection.active.api.listFonts(q, after, signal),
       listProjects: (query, signal) => connection.active.api.listProjects({ limit: 50, ...query }, signal),
       createProject: (name) => connection.active.api.newProject(name, node.crypto.randomUUID()),
@@ -226,6 +237,7 @@ export async function createCepServices(): Promise<Services> {
       },
     },
     files: {
+      mediaUrl: async (path) => nodeRequire('url').pathToFileURL(path).href,
       exists: (p) => node.fs.existsSync(p),
       join: (...parts) => node.path.join(...parts),
       dirname: (p) => node.path.dirname(p),

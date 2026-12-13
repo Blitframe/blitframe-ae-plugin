@@ -5,7 +5,10 @@ import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
 import { useServices } from '../services';
 import { Markdown } from './markdown';
-import { useChats, type AdRef, type Chats, type Step, type TurnRequest } from './chats';
+import { useChats, type AdRef, type Attached, type Chats, type Step, type TurnRequest } from './chats';
+import { nameOf, ProjectFiles } from './ProjectFiles';
+import { MediaPreview } from './MediaPreview';
+import type { UploadStatus } from './UploadTask';
 
 interface Choice {
   agent: AgentId | null;
@@ -37,7 +40,7 @@ const STEP_NAMES: Record<string, string> = {
   read_data_json_reference: 'Read the format reference',
 };
 
-function instructions(ad: AdRef, empty: boolean, inAfterEffects: number | null): string {
+export function instructions(ad: AdRef, empty: boolean, inAfterEffects: number | null): string {
   return [
     'You work on compositions in Blitframe through the blitframe MCP tools, as the person signed in to Blitframe for After Effects.',
     'This chat is about the composition "' +
@@ -59,14 +62,6 @@ function instructions(ad: AdRef, empty: boolean, inAfterEffects: number | null):
   ].join('\n');
 }
 
-interface Attached {
-  path: string;
-  upload: string | null;
-  failed: boolean;
-  noPreview?: boolean;
-}
-
-const nameOf = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
 // An upload serves one edit, within an hour; the agent can also look at the file itself where it is on this computer.
@@ -111,6 +106,7 @@ export function ChatView({
   adKey,
   ad,
   empty,
+  upload,
   agents,
   folder,
   disabled,
@@ -125,6 +121,7 @@ export function ChatView({
   adKey: string;
   ad: AdRef;
   empty: boolean;
+  upload?: UploadStatus;
   agents: AgentInfo[];
   folder: string | null;
   disabled: boolean;
@@ -146,19 +143,28 @@ export function ChatView({
   const agent = ready.find((a) => a.id === choice.agent) ?? ready[0] ?? null;
   const [models, setModels] = useState<Partial<Record<AgentId, AgentModel[]>>>({});
   const entries = chats.list(adKey);
+  const composer = chats.draft(adKey);
+  const { text: draft, files, waiting } = composer;
+  const failure = upload?.failure;
   // One chat per ad; an ad that had several before keeps showing the one used last.
   const [chatId] = useState(() => {
     const last = store.get<string | null>('chat.last.' + adKey, null);
     return (
-      entries.find((e) => chats.running(adKey + '/' + e.id))?.id ?? entries.find((e) => e.id === last)?.id ?? entries[0]?.id ?? String(Date.now())
+      waiting[0]?.chatId ??
+      entries.find((e) => chats.running(adKey + '/' + e.id))?.id ??
+      entries.find((e) => e.id === last)?.id ??
+      entries[0]?.id ??
+      String(Date.now())
     );
   });
   const key = adKey + '/' + chatId;
   const current = chats.get(key);
   const running = chats.running(key);
   const cut = chats.cutOff(key);
-  const [draft, setDraft] = useState('');
-  const [files, setFiles] = useState<Attached[]>([]);
+  const setDraft = (text: string) => chats.editDraft(composer, { text });
+  const setFiles = (update: (all: Attached[]) => Attached[]) => chats.editDraft(composer, { files: update(composer.files) });
+  const [addOpen, setAddOpen, addRoot] = useMenu<HTMLDivElement>();
+  const [projectFilesOpen, setProjectFilesOpen] = useState(false);
   const queued = chats.queued(key);
   const now = useNow(running);
   const [dropping, setDropping] = useState(false);
@@ -186,15 +192,15 @@ export function ChatView({
   }, [agent, models, services]);
 
   useEffect(() => {
-    list.current?.scrollTo({ top: list.current.scrollHeight });
-  }, [current.messages, running]);
+    list.current?.scrollTo({ top: current.messages.length || waiting.length ? list.current.scrollHeight : 0 });
+  }, [current.messages, running, waiting, failure]);
 
   useEffect(() => {
     if (!running) return;
     // Capture phase, so an open dialog or menu is still there to claim the Escape for itself.
     const onKey = (e: KeyboardEvent) => {
       // The view stays mounted under the other tabs, where Escape means something else.
-      if (e.key !== 'Escape' || !list.current?.offsetParent || document.querySelector('.dialog-backdrop, .menu')) return;
+      if (e.key !== 'Escape' || !list.current?.offsetParent || document.querySelector('.dialog-backdrop, dialog[open], .menu')) return;
       const t = e.target as HTMLElement;
       if (t.matches('input, textarea, select') && !t.matches('[data-chat-input]')) return;
       chats.stop(key);
@@ -207,7 +213,7 @@ export function ChatView({
   const pick = agent ? (choice.picks[agent.id] ?? { model: '', effort: '' }) : { model: '', effort: '' };
   const model = agentModels.find((m) => m.id === pick.model) ?? agentModels[0];
   const efforts = model?.efforts ?? [];
-  const label = agent ? [agent.name, model?.name].filter(Boolean).join(' · ') : '';
+  const label = agent ? [agent.name, model?.id ? model.name : ''].filter(Boolean).join(' · ') : '';
   const canSend = !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
   const latest = useRef('');
   useEffect(() => {
@@ -223,12 +229,17 @@ export function ChatView({
       command: agent.command,
       agent: agent.id,
       prompt: text + attachedText(attached),
-      instructions: instructions(ad, empty, hereNumber),
+      instructions: upload ? '' : instructions(ad, empty, hereNumber),
       session: current.sessions[agent.id] ?? null,
       model: model?.id ?? '',
       effort: efforts.includes(pick.effort) ? pick.effort : '',
       folder: folder ?? services.files.desktop,
     };
+    if (upload) {
+      chats.waitForUpload(adKey, chatId, { shown, request }, attached);
+      input.current?.focus();
+      return true;
+    }
     store.set('chat.last.' + adKey, chatId);
     if (running) chats.enqueue(key, ad, { shown, request }, before, () => latest.current);
     else {
@@ -239,18 +250,17 @@ export function ChatView({
   };
   const send = (typed: string) => {
     if (!submit(typed, files)) return;
-    setDraft('');
-    setFiles([]);
+    chats.editDraft(composer, { text: '', files: [] });
     if (input.current) input.current.style.height = '';
   };
 
   const addFiles = (paths: string[]) => {
-    const added = paths.filter((p) => p && !files.some((f) => f.path === p));
-    setFiles((f) => [...f, ...added.map((path) => ({ path, upload: null, failed: false }))]);
-    for (const path of added)
-      services.blitframe.uploadFile(path).then(
-        (upload) => setFiles((f) => f.map((x) => (x.path === path ? { ...x, upload } : x))),
-        () => setFiles((f) => f.map((x) => (x.path === path ? { ...x, failed: true } : x))),
+    const added = [...new Set(paths)].filter((p) => p && !files.some((f) => f.path === p)).map((path) => ({ path, upload: null, failed: false }));
+    setFiles((f) => [...f, ...added]);
+    for (const file of added)
+      services.blitframe.uploadFile(file.path).then(
+        (upload) => setFiles((f) => f.map((x) => (x === file ? { ...x, upload } : x))),
+        () => setFiles((f) => f.map((x) => (x === file ? { ...x, failed: true } : x))),
       );
   };
   const lastUser = [...current.messages].reverse().find((m) => m.role === 'user');
@@ -274,13 +284,17 @@ export function ChatView({
       data-chat
     >
       <div className="chat-list" ref={list}>
-        {current.messages.length === 0 && (
+        {current.messages.length === 0 && !waiting.length && (
           <div className="chat-start" data-chat-start>
             <h2>{empty ? 'What should ' + ad.name + ' be?' : 'What should change in ' + ad.name + '?'}</h2>
             <p>
-              {empty
-                ? agent?.name + ' writes the first version in Blitframe from what you describe. Say the format, the length and what it shows.'
-                : agent?.name + ' edits the composition in Blitframe and adds a version to the list. Open it in After Effects when you like it.'}
+              {failure
+                ? 'You can still leave a message. It will wait until the upload succeeds.'
+                : upload
+                  ? 'Send a message now. It will run as soon as the composition is ready.'
+                  : empty
+                    ? agent?.name + ' writes the first version in Blitframe from what you describe. Say the format, the length and what it shows.'
+                    : agent?.name + ' edits the composition in Blitframe and adds a version to the list. Open it in After Effects when you like it.'}
             </p>
           </div>
         )}
@@ -418,6 +432,23 @@ export function ChatView({
             {current.startedAt && <span className="muted">{elapsed(now - current.startedAt)}</span>}
           </div>
         )}
+        {waiting.map((q) => (
+          <div key={q.id} className="chat-msg user chat-waiting" data-chat-wait>
+            {q.shown.text}
+            {!!q.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
+            <div className="waiting-actions">
+              <span>{failure ? 'On hold' : 'Waiting for upload'}</span>
+              <button
+                className="icon"
+                title="Remove message"
+                aria-label="Remove waiting message"
+                onClick={() => chats.editDraft(composer, { waiting: waiting.filter((item) => item.id !== q.id) })}
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </div>
+        ))}
       </div>
 
       <div className="chat-composer">
@@ -436,7 +467,7 @@ export function ChatView({
                 >
                   {q.shown.text}
                 </button>
-                <button className="link" onClick={() => chats.sendNow(key, q.id)} data-chat-send-now>
+                <button className="link" disabled={!!upload} onClick={() => chats.sendNow(key, q.id)} data-chat-send-now>
                   Send now
                 </button>
                 <button className="icon" aria-label="Remove this message" onClick={() => chats.unqueue(key, q.id)}>
@@ -456,19 +487,16 @@ export function ChatView({
                   title={f.failed ? "Couldn't upload " + f.path : f.path}
                   data-chat-file
                 >
-                  {IMAGE.test(f.path) && !f.failed && !f.noPreview ? (
-                    <img
-                      className="chat-file-thumb"
-                      src={'file:///' + f.path.replace(/\\/g, '/')}
-                      alt=""
-                      onError={() => setFiles((all) => all.map((x) => (x.path === f.path ? { ...x, noPreview: true } : x)))}
-                    />
+                  {IMAGE.test(f.path) && f.upload ? (
+                    <span className="chat-file-thumb">
+                      <MediaPreview path={f.path} />
+                    </span>
                   ) : (
                     <Icon name={f.failed ? 'warn' : 'file'} />
                   )}
                   <span className="ellipsis">{nameOf(f.path)}</span>
                   {f.upload === null && !f.failed && <Icon name="spinner" className="spin" />}
-                  <button className="icon" aria-label={'Remove ' + nameOf(f.path)} onClick={() => setFiles(files.filter((x) => x !== f))}>
+                  <button className="icon" aria-label={'Remove ' + nameOf(f.path)} onClick={() => setFiles((all) => all.filter((x) => x !== f))}>
                     <Icon name="close" />
                   </button>
                 </span>
@@ -479,7 +507,7 @@ export function ChatView({
             ref={input}
             rows={1}
             autoFocus
-            placeholder={empty ? 'Describe the composition' : 'Ask for a change to ' + ad.name}
+            placeholder={empty ? 'Describe the composition' : 'Describe a change'}
             value={draft}
             disabled={disabled}
             onChange={(e) => {
@@ -487,7 +515,6 @@ export function ChatView({
               // CEP's Chromium has no field-sizing, so the box grows with its text here.
               e.target.style.height = '';
               e.target.style.height = Math.min(e.target.scrollHeight, 140) + 'px';
-              e.target.style.overflowY = e.target.scrollHeight > 140 ? 'auto' : 'hidden';
             }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -503,18 +530,55 @@ export function ChatView({
             data-chat-input
           />
           <div className="chat-tools">
-            <button
-              className="icon"
-              disabled={disabled}
-              onClick={() => {
-                addFiles(services.chooseFiles('Add files for the agent to use in the composition'));
-              }}
-              aria-label="Add files"
-              title="Add files, such as a logo or a picture, for the agent to use in the composition"
-              data-chat-add
-            >
-              <Icon name="plus" />
-            </button>
+            <div className="menu-anchor" ref={addRoot}>
+              <button
+                className="quiet add-files"
+                disabled={disabled}
+                onClick={() => setAddOpen(!addOpen)}
+                aria-label="Add files"
+                aria-expanded={addOpen}
+                title="Add files from After Effects or your computer"
+                data-chat-add
+              >
+                <Icon name="plus" />
+                <span>Files</span>
+              </button>
+              {addOpen && (
+                <div className="menu up chat-add" role="menu" aria-label="Add files">
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setAddOpen(false);
+                      setProjectFilesOpen(true);
+                    }}
+                    data-chat-add-project
+                  >
+                    <Icon name="film" /> From After Effects project
+                  </button>
+                  <button
+                    role="menuitem"
+                    onClick={() => {
+                      setAddOpen(false);
+                      addFiles(services.chooseFiles('Add files for the agent to use in the composition'));
+                    }}
+                    data-chat-add-computer
+                  >
+                    <Icon name="folder" /> From computer
+                  </button>
+                </div>
+              )}
+            </div>
+            {projectFilesOpen && (
+              <ProjectFiles
+                attached={files.map((f) => f.path)}
+                onClose={() => setProjectFilesOpen(false)}
+                onAdd={(paths) => {
+                  setProjectFilesOpen(false);
+                  addFiles(paths);
+                  input.current?.focus();
+                }}
+              />
+            )}
             <div className="menu-anchor chat-agent" ref={pickerRoot}>
               <button className="quiet" aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)} title={label} data-chat-agent>
                 <span className={'agent-dot ' + (agent?.id ?? '')} />

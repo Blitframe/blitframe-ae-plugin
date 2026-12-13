@@ -172,14 +172,125 @@ test('an upload never stops to ask about fonts', async ({ page }) => {
   await expect(page.locator('[data-fonts]')).toHaveCount(0);
 });
 
-test('sends again after a failed send, without exporting again', async ({ page }) => {
-  await open(page, 'state=send-fails&tab=blitframe');
+test('opens chat immediately, sends the waiting message in the background and keeps the next draft', async ({ page }) => {
+  const errors = await open(page, 'state=blitframe&tab=blitframe&agents=ready', { width: 420, height: 640 });
   await upload(page, 15);
-  await expect(page.locator('[data-run-item="failed"]')).toContainText('Exported, not sent');
-  await page.getByRole('button', { name: 'Send again' }).click();
+  const input = page.locator('[data-chat-input]');
+  await expect(page.locator('[data-versions-uploading]')).toBeVisible();
+  await input.fill('Change the headline');
+  await input.press('Enter');
+  await expect(page.locator('[data-chat-wait]')).toBeVisible();
+  await expect(input).toHaveValue('');
+  await input.fill('Next draft');
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
+  await page.locator('[data-back]').click();
+  await page.locator('[data-ad-uploading]').click();
+  await expect(input).toHaveValue('Next draft');
+  await expect(page.locator('[data-chat-wait]')).toContainText('Change the headline');
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-toast-action]')).toBeVisible();
+  await expect(page.locator('[data-home]')).toBeVisible();
+  await expect(page.locator('[data-ad-uploading]')).toHaveCount(0);
+  await page.locator('[data-toast-action]').click();
+  await expect(input).toHaveValue('Next draft');
+  await expect(page.locator('[data-version="1"]')).toBeVisible();
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveText('Change the headline');
+  expect(errors).toEqual([]);
+});
+
+test('cancelling removes a new upload and preserves an existing chat, its attachments and previous version', async ({ page }) => {
+  const errors = await open(page, 'state=exporting&signedIn=1&tab=blitframe&agents=ready&linked=1&theme=light', { width: 440, height: 540 });
+  await upload(page, 15);
+  const cancel = page.locator('[data-versions-upload-cancel]');
+  await cancel.click();
+  await expect(page.locator('[data-home]')).toBeVisible();
+  await expect(page.locator('[data-ad-uploading]')).toHaveCount(0);
+  await expect(page.locator('[data-ad-card]')).toHaveCount(4);
+
+  await page.locator('[data-ad-card="p-1"]').click();
+  await upload(page, 11);
+  const input = page.locator('[data-chat-input]');
+  await input.fill('Use the waves behind the headline');
+  await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-project]').click();
+  await page.getByRole('checkbox', { name: /Waves.mov/ }).check();
+  await page.locator('[data-project-files-add]').click();
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-ad-card="p-1"]')).toHaveCount(1);
+  await page.locator('[data-ad-uploading]').click();
+  await expect(page.locator('[data-chat-file]')).toHaveText('Waves.mov');
+  await cancel.click();
+  await expect(page.locator('[data-versions-uploading]')).toHaveCount(0);
+  await expect(page.locator('[data-version="13"]')).toBeVisible();
+  await expect(input).toHaveValue('Use the waves behind the headline');
+  await expect(page.locator('[data-chat-file] .spin')).toHaveCount(0);
+  await input.press('Enter');
+  await expect(page.locator('[data-chat-msg="user"] .pill')).toHaveText('Waves.mov');
+  expect(errors).toEqual([]);
+});
+
+test('keeps messages on hold after failure, then sends them in order exactly once on retry', async ({ page }) => {
+  await open(page, 'state=send-fails&tab=blitframe&agents=ready', { width: 440, height: 720 });
+  await upload(page, 15);
+  const input = page.locator('[data-chat-input]');
+  const side = page.locator('[data-side]');
+  const initial = await side.boundingBox();
+  await input.fill('Make it blue');
+  await input.press('Enter');
+  await input.fill('Animate the title');
+  await input.press('Enter');
+  await page.locator('[data-chat-input]').fill('Keep my draft');
+  await page.locator('[data-back]').click();
+  const failed = page.locator('[data-ad-uploading]');
+  await expect(failed).toContainText('Upload failed');
+  await failed.click();
+  await expect(page.locator('[data-upload-failure]')).toBeVisible();
+  await expect(page.locator('[data-chat-wait]')).toHaveCount(2);
+  expect(await side.boundingBox()).toEqual(initial);
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
+  await page.locator('[data-upload-dismiss]').click();
+  await page.getByRole('button', { name: 'Keep chat' }).click();
+  await page.locator('[data-upload-retry]').click();
+  await expect(page.locator('[data-versions-uploading]')).toBeVisible();
   await expect(page.locator('[data-toast]')).toHaveText('Sent Price tag as version 1');
   await expect(page.locator('[data-ad-name]')).toHaveText('Price tag');
+  await expect(page.locator('[data-chat-input]')).toHaveValue('Keep my draft');
+  expect(await side.boundingBox()).toEqual(initial);
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveText(['Make it blue', 'Animate the title']);
+  await expect(page.locator('[data-chat-wait]')).toHaveCount(0);
   await expect(page.locator('[data-run]')).toHaveCount(0);
+});
+
+test('discarding a failed new upload explicitly drops its waiting requests without running them', async ({ page }) => {
+  await open(page, 'state=send-fails&tab=blitframe&agents=ready');
+  await upload(page, 15);
+  await page.locator('[data-upload-failure]').waitFor();
+  await page.locator('[data-chat-input]').fill('Hold this request');
+  await page.locator('[data-chat-send]').click();
+  await expect(page.locator('[data-chat-wait]')).toContainText('Hold this request');
+  await page.locator('[data-upload-dismiss]').click();
+  await page.locator('[data-discard-upload]').click();
+  await expect(page.locator('[data-home]')).toBeVisible();
+  await expect(page.locator('[data-ad-uploading]')).toHaveCount(0);
+  await upload(page, 15);
+  await expect(page.locator('[data-chat-wait]')).toHaveCount(0);
+  await expect(page.locator('[data-version="1"]')).toBeVisible();
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
+});
+
+test('a waiting message is removable and a cancelled version restores the others to the draft', async ({ page }) => {
+  await open(page, 'state=exporting&signedIn=1&tab=blitframe&agents=ready&linked=1&ad=1');
+  await upload(page, 11);
+  const input = page.locator('[data-chat-input]');
+  await input.fill('Do not send me');
+  await input.press('Enter');
+  await page.getByRole('button', { name: 'Remove waiting message' }).click();
+  await input.fill('Keep this instead');
+  await input.press('Enter');
+  await page.locator('[data-versions-upload-cancel]').click();
+  await expect(input).toHaveValue('Keep this instead');
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
+  await expect(page.locator('[data-chat-wait]')).toHaveCount(0);
 });
 
 test('a composition Blitframe cannot render stops before it is sent, and Send anyway sends it', async ({ page }) => {
@@ -290,11 +401,10 @@ test('a font Blitframe lacks can be replaced without granting upload permission'
   expect(sent).toEqual([{ accepted: false, files: [], replacements: { TimesNewRomanPSMT: 'inter-regular' } }]);
 });
 
-test('a deactivated font default cannot be selected or sent', async ({ page }) => {
+test('a saved workspace default is ignored in favor of the suggested library face', async ({ page }) => {
   const sent = publishedFonts(page);
-  await open(page, 'state=blitframe&tab=blitframe&check=missing&defaultFont=disabled-face');
+  await open(page, 'state=blitframe&tab=blitframe&check=missing&defaultFont=inter-regular');
   await upload(page, 15);
-  await expect(page.getByText('Your default font is no longer available.')).toBeVisible();
   const pick = page.getByRole('button', { name: /Replacement for Brand/ });
   await expect(pick).toContainText('Montserrat Bold');
   await pick.click();
@@ -302,14 +412,6 @@ test('a deactivated font default cannot be selected or sent', async ({ page }) =
   await page.getByRole('button', { name: 'Back' }).click();
   await page.getByRole('button', { name: 'Use replacement' }).click();
   await expect.poll(() => sent).toEqual([{ accepted: false, files: [], replacements: { 'Brand-Bold': 'montserrat-bold' } }]);
-});
-
-test('an eligible default is validated by slug even beyond the first library page', async ({ page }) => {
-  await open(page, 'state=blitframe&tab=blitframe&check=missing&large=1&defaultFont=sample-2000');
-  await upload(page, 15);
-  const pick = page.getByRole('button', { name: /Replacement for Brand/ });
-  await expect(pick).toContainText('Sample 2000 Regular');
-  await expect(pick).toContainText('Default');
 });
 
 test('a missing local font offers a searchable library and records the chosen replacement', async ({ page }) => {
@@ -327,11 +429,10 @@ test('a missing local font offers a searchable library and records the chosen re
   await expect(page.getByRole('button', { name: 'Use font' })).toBeDisabled();
   await search.fill('Inter');
   await page.getByRole('button', { name: 'Inter Bold', exact: true }).click();
-  await page.getByLabel('Use as workspace default on this computer').check();
+  await expect(page.locator('[data-font-prompt]').getByRole('checkbox')).toHaveCount(0);
   await page.getByRole('button', { name: 'Use font' }).click();
   await expect(pick).toContainText('Inter Bold');
   await expect(pick).toBeFocused();
-  await expect(pick).toContainText('Default');
   await page.getByRole('button', { name: 'Use replacement' }).click();
   await expect(page.locator('.font-warning')).toContainText('Inter Bold');
   expect(sent).toEqual([{ accepted: false, files: [], replacements: { 'Brand-Bold': 'inter-bold' } }]);
@@ -376,39 +477,72 @@ test('signed out, the Blitframe tab asks to sign in, then lists the ads', async 
   await expect(page.locator('[data-ad-card]')).toHaveCount(4);
 });
 
-test('the upload dialog picks the open composition and the composition it came from, and a new ad for one from nowhere', async ({ page }) => {
-  await open(page, 'state=blitframe&tab=blitframe&linked=1');
+test('From Composition separates a failed AE read from an empty project and offers recovery', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&projectReadError=1');
   await page.locator('[data-home-upload]').click();
-  await expect(page.locator('[data-upload-comp="11"]')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('[data-upload-dialog]')).toHaveAttribute('data-upload-target', 'p-1');
-  await page.locator('[data-upload-comp="14"]').click();
-  await expect(page.locator('[data-upload-dialog]')).toHaveAttribute('data-upload-target', 'new');
+  const dialog = page.locator('[data-upload-dialog]');
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Retry' }).click();
+  await expect(dialog.locator('[data-upload-send]')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await expect(page.locator('[data-upload-dialog]')).toHaveCount(0);
+  await expect(dialog).toHaveCount(0);
+
+  await open(page, 'state=empty&tab=blitframe&signedIn=1');
+  await page.locator('[data-home-upload]').click();
+  await expect(dialog.getByRole('button', { name: 'Refresh' })).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.locator('[data-version-name]')).toHaveCount(0);
+});
+
+test('From Composition on home creates a separate project even when the AE composition is linked', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready', { width: 440, height: 540 });
+  await page.locator('[data-home-upload]').click();
+  const dialog = page.locator('[data-upload-dialog]');
+  await expect(page.locator('[data-upload-comp="11"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(dialog).toHaveAttribute('data-upload-target', 'new');
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  const name = dialog.getByLabel('Composition Name');
+  await expect(name).toHaveValue('Summer Sale 16x9');
+  await name.fill('Summer Sale alternate');
+  await name.press('Enter');
+  await expect(page.locator('[data-ad-name]')).toHaveText('Summer Sale alternate');
+  await expect(page.locator('[data-chat-input]')).toBeVisible();
+  await expect(page.locator('[data-version="1"]')).toBeVisible();
+  await expect(page.locator('[data-version]')).toHaveCount(1);
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-ad-card]')).toHaveCount(5);
+  await page.locator('[data-ad-card="p-1"]').click();
+  await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '13');
 });
 
 test('a stale link can be bypassed without changing the local composition', async ({ page }) => {
-  await open(page, 'state=blitframe&tab=blitframe&linked=1');
-  await page.locator('[data-home-upload]').click();
+  await open(page, 'state=blitframe&tab=blitframe&linked=1&ad=1');
+  await page.locator('[data-versions-upload]').click();
   const dialog = page.locator('[data-upload-dialog]');
   await expect(dialog).toHaveAttribute('data-upload-target', 'p-1');
-  await dialog.getByLabel('Upload to').selectOption('new');
+  await dialog.getByLabel('Send to').selectOption('new');
   await expect(dialog).toHaveAttribute('data-upload-target', 'new');
   await expect(dialog.locator('[data-upload-send]')).toBeEnabled();
   await dialog.locator('[data-upload-send]').click();
   await expect(page.locator('[data-toast]')).toContainText('version 1');
 });
 
-test('an unlinked composition finds the exact project and clears it on a different selection', async ({ page }) => {
+test('From Composition on home starts at version one even with an identical project name', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe', { width: 240, height: 320 });
   await page.locator('[data-home-upload]').click();
-  await expect(page.locator('[data-upload-dialog]')).toHaveAttribute('data-upload-target', 'p-1');
-  await page.getByLabel('Version Name').fill('Alternate');
+  const dialog = page.locator('[data-upload-dialog]');
+  const name = dialog.getByLabel('Composition Name');
+  await name.fill('Alternate');
   await page.locator('[data-upload-comp="14"]').click();
-  await expect(page.getByLabel('Version Name')).toHaveValue('Lower third');
-  await expect(page.locator('[data-upload-send]')).toBeEnabled();
-  await expect(page.locator('[data-upload-dialog]')).toHaveAttribute('data-upload-target', 'new');
-  await expect(page.locator('[data-upload-send]')).toBeInViewport();
+  await expect(name).toHaveValue('Lower third');
+  await page.locator('[data-upload-comp="11"]').click();
+  await expect(name).toHaveValue('Summer Sale 16x9');
+  await expect(dialog).toHaveAttribute('data-upload-target', 'new');
+  await dialog.getByRole('button', { name: 'Create Composition' }).click();
+  await expect(page.locator('[data-toast]')).toContainText('as version 1');
+  await expect(page.locator('[data-version]')).toHaveCount(1);
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-ad-card]').filter({ hasText: 'Summer Sale 16x9' })).toHaveCount(2);
 });
 
 test('failed versions stop loading and retry the current composition', async ({ page }) => {
@@ -426,14 +560,14 @@ test('an upload from an open ad adds its next version', async ({ page }) => {
   await page.locator('[data-versions-upload]').click();
   await page.locator('[data-upload-comp="14"]').click();
   await expect(page.locator('[data-upload-dialog]')).toHaveAttribute('data-upload-target', 'p-1');
-  await page.locator('[data-upload-send]').click();
+  await page.getByRole('button', { name: 'Add Version' }).click();
   await expect(page.locator('[data-versions-uploading]')).toBeVisible();
   await expect(page.locator('[data-toast]')).toHaveText('Sent Lower third as version 14');
 });
 
 test('the shortcut names and uploads the composition from the open ad as its next version', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&linked=1&ad=1', { width: 1100, height: 700 });
-  await expect(page.locator('[data-versions-send]')).toHaveAttribute('title', 'Upload Summer Sale 16x9 as the next version');
+  await expect(page.locator('[data-versions-send]')).toHaveAttribute('title', 'Add a version from Summer Sale 16x9');
   await page.locator('[data-versions-send]').click();
   const input = page.getByLabel('Version Name');
   await expect(input).toHaveValue('Summer Sale 16x9');
@@ -457,6 +591,43 @@ test('inside one ad, a composition from another ad goes back to its own, and Ent
   await page.keyboard.press('Enter');
   await expect(page.locator('[data-upload-dialog]')).toHaveCount(0);
   await expect(page.locator('[data-toast]')).toContainText('Sent Lower third as version');
+});
+
+test('the My Compositions header shrinks search and keeps readable actions on one line', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&many=1&agents=ready', { width: 880, height: 480 });
+  await expect(page.locator('[data-ad-card]').first()).toBeVisible();
+  const home = page.locator('[data-home]');
+  const from = home.getByRole('button', { name: 'From Composition' });
+  const create = home.getByRole('button', { name: 'New Composition' });
+  const search = home.getByRole('searchbox');
+  const searchWidth = () => search.evaluate((el) => el.getBoundingClientRect().width);
+  const wide = await searchWidth();
+  for (const width of [628, 580, 579, 440, 420, 419, 390, 360, 359, 320, 300, 240, 236]) {
+    await page.setViewportSize({ width, height: width <= 240 ? 320 : 480 });
+    const compact = width < 580;
+    if (width >= 360) await expect(home.getByText(compact ? 'My Comps' : 'My Compositions', { exact: true })).toBeVisible();
+    await expect(from.getByText(compact ? 'From Comp' : 'From Composition', { exact: true })).toBeVisible();
+    await expect(create.getByText(compact ? 'New Comp' : 'New Composition', { exact: true })).toBeVisible();
+    const sizes = await home.evaluate((el) => ({
+      overflow: el.scrollWidth - el.clientWidth,
+      tops: Array.from(el.querySelectorAll('.home-head input, .home-head button'), (c) => c.getBoundingClientRect().top),
+    }));
+    expect(sizes.overflow).toBe(0);
+    expect(new Set(sizes.tops).size).toBe(1);
+    // At minimum width the magnifier disappears. Measure the room left for text in either layout.
+    const textWidth = await search.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return el.getBoundingClientRect().width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - 2;
+    });
+    expect(textWidth, 'Search text at ' + width + 'px').toBeGreaterThanOrEqual(44);
+    if (width === 628) expect(await searchWidth()).toBeLessThan(wide);
+  }
+  await from.click();
+  const dialog = page.getByRole('dialog', { name: 'From Composition' });
+  await expect(dialog.getByRole('button', { name: 'Create Composition' })).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await create.click();
+  await expect(page.locator('[data-chat-input]')).toBeVisible();
 });
 
 test('home lists the ads, marks the one from After Effects, and New Composition opens an empty ad to describe', async ({ page }) => {
@@ -701,12 +872,126 @@ test('Send now on ChatGPT stops its turn and sends the waiting message next', as
 test('a file added with + goes to Blitframe and the agent is told where it is', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1', { width: 1100, height: 700 });
   await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-computer]').click();
   await expect(page.locator('[data-chat-file]')).toHaveText('logo.png');
   await expect(page.locator('[data-chat-file] .spin')).toHaveCount(0);
   await page.locator('[data-chat-input]').fill('Use this logo');
   await page.locator('[data-chat-input]').press('Enter');
   await expect(page.locator('[data-chat-msg="user"]')).toContainText('Use this logo');
   await expect(page.locator('[data-chat-msg="user"] .pill')).toHaveText('logo.png');
+});
+
+test('chat and versions share a row down to 500px and keep the draft and divider when resized', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&linked=1&ad=1', { width: 590, height: 952 });
+  const divider = page.locator('[data-splitter]');
+  const input = page.locator('[data-chat-input]');
+  const versions = page.locator('[data-side]');
+  await input.fill('Keep this draft');
+  const start = (await divider.boundingBox())!;
+  await page.mouse.move(start.x, start.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 24, start.y + 80);
+  await page.mouse.up();
+  await expect.poll(async () => (await divider.boundingBox())!.x).toBe(start.x + 24);
+  for (const width of [520, 500, 499, 440, 590]) {
+    await page.setViewportSize({ width, height: 610 });
+    const split = width >= 500;
+    await expect(divider).toHaveAttribute('aria-orientation', split ? 'vertical' : 'horizontal');
+    const side = (await versions.boundingBox())!;
+    const box = (await input.boundingBox())!;
+    if (split) {
+      expect(side.width).toBeGreaterThanOrEqual(240);
+      expect(box.x + box.width).toBeLessThan(side.x);
+    } else {
+      expect(side.y + side.height).toBeLessThan(box.y);
+    }
+    await expect(input).toHaveValue('Keep this draft');
+    await expect(page.locator('[data-chat-send]')).toBeInViewport({ ratio: 1 });
+  }
+  expect((await divider.boundingBox())!.x).toBe(start.x + 24);
+  await divider.dblclick();
+  await expect.poll(async () => (await divider.boundingBox())!.x).toBe(start.x);
+  await page.setViewportSize({ width: 500, height: 320 });
+  await page.locator('[data-player-open-more]').click();
+  await expect(page.locator('[data-open-menu]')).toBeInViewport({ ratio: 1 });
+});
+
+test('the render action fits the short docked preview when a version has no video', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&noVideo=1', { width: 440, height: 480 });
+  await expect(page.locator('[data-player-render]')).toBeEnabled();
+  for (const height of [380, 420, 480, 521, 560, 640]) {
+    await page.setViewportSize({ width: 440, height });
+    await expect(page.locator('[data-player-render]')).toBeInViewport({ ratio: 1 });
+  }
+});
+
+test('a small dock keeps the message tools reachable with queued prompts, attachments and long text', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000', { width: 236, height: 320 });
+  const input = page.locator('[data-chat-input]');
+  for (const text of ['Make it winter', 'Use more snow', 'Cooler colours']) {
+    await input.fill(text);
+    await input.press('Enter');
+  }
+  await expect(page.locator('[data-chat-queued]')).toHaveCount(2);
+  await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-computer]').click();
+  await input.fill('Long description of this composition. '.repeat(60));
+  for (const selector of ['[data-chat-file]', '[data-chat-input]', '[data-chat-send]', '[data-chat-agent]', '[data-chat-add]']) {
+    await expect(page.locator(selector)).toBeInViewport({ ratio: 1 });
+  }
+  await page.locator('[data-chat-agent]').click();
+  await expect(page.locator('[data-chat-picker]')).toBeInViewport({ ratio: 1 });
+});
+
+test('the project file picker adds only selected source files across searches', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1', { width: 320, height: 540 });
+  await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-project]').click();
+  const dialog = page.locator('[data-project-files]');
+  await expect(dialog.getByRole('checkbox')).toHaveCount(3);
+  await dialog.getByRole('searchbox').fill('Unused');
+  await dialog.getByRole('checkbox', { name: /Waves.mov/ }).check();
+  await dialog.getByRole('searchbox').fill('Audio');
+  await dialog.getByRole('checkbox', { name: /Theme.wav/ }).check();
+  await expect(page.locator('[data-chat-file]')).toHaveCount(0);
+  await dialog.locator('[data-project-files-add]').click();
+  await expect(page.locator('[data-chat-file]')).toHaveText(['Waves.mov', 'Theme.wav']);
+  await expect(page.locator('[data-chat-file] .spin')).toHaveCount(0);
+  await page.locator('[data-chat-input]').fill('Use this clip and audio');
+  await page.locator('[data-chat-input]').press('Enter');
+  await expect(page.locator('[data-chat-msg="user"] .pill')).toHaveText(['Waves.mov', 'Theme.wav']);
+});
+
+test('project footage can be previewed, selected and reviewed before attaching anything', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1', { width: 440, height: 600 });
+  await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-project]').click();
+  const dialog = page.locator('[data-project-files]');
+  const inspector = dialog.locator('[data-file-inspector]');
+  await expect(dialog.getByRole('searchbox')).toBeFocused();
+  const logo = dialog.getByRole('button', { name: 'Preview logo.png' });
+  await expect.poll(() => logo.locator('img').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+  await logo.click();
+  await expect(inspector).toContainText('PNG · 512×288');
+  await expect(inspector).toContainText('C:/Projects/brand/logo.png');
+  await inspector.getByRole('checkbox').check();
+  await page.keyboard.press('Escape');
+  await expect(logo).toBeFocused();
+  await expect(dialog.getByRole('checkbox', { name: /logo.png/ })).toBeChecked();
+  const clip = dialog.getByRole('button', { name: 'Preview Waves.mov' });
+  await expect(clip.locator('video')).toBeVisible({ timeout: 10_000 });
+  await expect.poll(() => clip.locator('video').evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThan(1);
+  await clip.click();
+  await expect(inspector.locator('video[controls]')).toHaveJSProperty('paused', true);
+  await expect(inspector).toContainText('MOV · 1920×1080 · 0:13');
+  await dialog.locator('[data-files-back]').click();
+  await dialog.getByRole('button', { name: 'Preview Theme.wav' }).click();
+  await expect(inspector).toContainText('Preview unavailable');
+  await expect(inspector).toContainText('WAV · 0:35');
+  await expect(page.locator('[data-chat-file]')).toHaveCount(0);
+  await dialog.locator('[data-project-files-add]').click();
+  await expect(page.locator('[data-chat-file]')).toHaveText('logo.png');
+  await expect(page.locator('.chat-file-thumb img')).toBeVisible();
 });
 
 test('the upload dialog lists the ads, not the compositions used inside them', async ({ page }) => {
@@ -763,11 +1048,15 @@ test('Import works on this computer only, signed in or not', async ({ page }) =>
   }
 });
 
-for (const width of [880, 560, 300]) {
+for (const width of [880, 560, 440, 400, 340, 300, 280, 240, 236]) {
   test(`every tab can be reached at ${width}px`, async ({ page }) => {
     await open(page, 'state=blitframe', { width, height: 560 });
+    const bar = page.getByRole('banner');
+    await expect(bar.getByRole('img', { name: 'Blitframe' })).toBeInViewport({ ratio: 1 });
+    await expect(bar.locator('[data-account-menu]')).toBeInViewport({ ratio: 1 });
     for (const id of ['import', 'blitframe', 'export']) {
       await page.locator('#tab-' + id).click();
+      await expect(page.locator('#tab-' + id)).toHaveText(/Blitframe|Comps|Export|Import/);
       await expect(page.locator('#view-' + id)).toBeVisible();
       if (width < 520) await expect(page.locator('#tab-' + id)).toHaveAttribute('title', /.+/);
     }
@@ -966,8 +1255,8 @@ test('with no ads yet, Home offers the two ways to start and nothing to search',
   await open(page, 'state=blitframe&tab=blitframe&ads=none', { width: 1100, height: 700 });
   await expect(page.locator('[data-home-empty]')).toContainText('No compositions yet');
   await expect(page.getByLabel('Search')).toHaveCount(0);
-  await page.locator('[data-home-empty] [data-home-upload]').click();
-  await expect(page.locator('[data-upload-dialog]')).toBeVisible();
+  await page.locator('[data-home-empty]').getByRole('button', { name: 'From Composition' }).click();
+  await expect(page.getByRole('dialog', { name: 'From Composition' })).toBeVisible();
 });
 
 test('a search with no match can be cleared in one click', async ({ page }) => {

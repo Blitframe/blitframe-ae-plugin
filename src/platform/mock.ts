@@ -10,6 +10,7 @@ import { ApiError } from '../core/blitframe/api';
 import type { ProjectCheck } from '../core/project/reader';
 import { memoryStore } from '../core/store';
 import { copyText } from './clipboard';
+import mockLogo from '../panel/components/blitframe-mark.png?inline';
 import { MANY_IDENTITY, MANY_PROJECT, manyCheck, manyComps, manyFindings, manyProjects, manyRecent } from './mockMany';
 import type { ConnectionApi, Services } from '../panel/services';
 
@@ -361,9 +362,11 @@ export function createMockServices(params: URLSearchParams): Services {
     output: null,
   });
   const olderRender = renderOf('v-19', params.get('previewQueued') === '1' ? 'queued' : 'succeeded');
-  const seededRenders = many
-    ? [30, 29, 28, 26, 25, 23].map((n) => renderOf('v-' + n, 'succeeded'))
-    : [renderOf('v-13', 'succeeded'), renderOf('v-12', 'succeeded')];
+  const seededRenders = params.has('noVideo')
+    ? []
+    : many
+      ? [30, 29, 28, 26, 25, 23].map((n) => renderOf('v-' + n, 'succeeded'))
+      : [renderOf('v-13', 'succeeded'), renderOf('v-12', 'succeeded')];
   const connection = new MockConnection(
     state === 'connecting'
       ? { status: 'connecting', chooseWorkspace: false }
@@ -455,10 +458,30 @@ export function createMockServices(params: URLSearchParams): Services {
         activeId,
         itemCount: state === 'empty' ? 0 : comps.length,
       }),
-      compositions: async () => ({
-        ...(await services.host.projectInfo()),
-        items: state === 'empty' ? [] : comps,
-      }),
+      compositions: async () => {
+        if (params.has('projectReadError')) throw new Error('After Effects is busy.');
+        return { ...(await services.host.projectInfo()), items: state === 'empty' ? [] : comps };
+      },
+      projectFiles: async () =>
+        state === 'empty'
+          ? []
+          : [
+              { name: 'Brand mark', folder: 'Logos', path: 'C:/Projects/brand/logo.png', width: 512, height: 288, duration: 0 },
+              { name: 'Logo copy', folder: 'Logos', path: 'C:/Projects/brand/logo.png', width: 512, height: 288, duration: 0 },
+              { name: 'Waves.mov', folder: 'Unused', path: 'C:/Projects/clips/Waves.mov', width: 1920, height: 1080, duration: 12.5 },
+              { name: 'Theme.wav', folder: 'Audio', path: 'C:/Projects/Theme.wav', width: 0, height: 0, duration: 35 },
+              { name: 'Original.ai', folder: 'Artwork', path: 'C:/Projects/Original.ai', width: 800, height: 800, duration: 0 },
+              ...(many
+                ? Array.from({ length: 55 }, (_, i) => ({
+                    name: 'Brand mark for the end of the campaign ' + i,
+                    folder: 'Artboards ' + i,
+                    path: 'C:/Projects/Artboards ' + i + '/logo.png',
+                    width: 512,
+                    height: 288,
+                    duration: 0,
+                  }))
+                : []),
+            ],
       openComposition: async (id) => {
         activeId = id;
         return true;
@@ -545,6 +568,7 @@ export function createMockServices(params: URLSearchParams): Services {
     exporter,
     connection,
     blitframe: {
+      attachmentExtensions: async () => ['.png', '.mov', '.wav'],
       listFonts: async (q, after) =>
         slicePage(
           library.filter((f) => f.slug === q || (f.family + ' ' + f.style).toLowerCase().includes(q.toLowerCase())),
@@ -751,9 +775,9 @@ export function createMockServices(params: URLSearchParams): Services {
           options.onProgress?.({ step: 'uploading', fraction: f });
           await sleep(200);
         }
-        options.onProgress?.({ step: 'importing', fraction: null });
-        await sleep(500);
+        if (options.signal?.aborted) throw new Error('Cancelled.');
         const projectId = target.kind === 'new' ? 'p-' + (projects.length + 1) : target.projectId;
+        options.onProgress?.({ step: 'importing', fraction: null, projectId });
         if (target.kind === 'new')
           projects.unshift({
             id: projectId,
@@ -763,6 +787,7 @@ export function createMockServices(params: URLSearchParams): Services {
             renderable: true,
             copiedFromVersionId: null,
           });
+        await sleep(500);
         agentMade.add(projectId);
         const number = target.kind === 'new' ? 1 : many ? 31 : 14;
         const latest = {
@@ -835,6 +860,11 @@ export function createMockServices(params: URLSearchParams): Services {
       consoleUrl: 'http://localhost:5250/blitframe',
     },
     files: {
+      mediaUrl: async (path) => {
+        if (path.endsWith('logo.png')) return mockLogo;
+        if (path.endsWith('Waves.mov')) return clipOf(2);
+        return null;
+      },
       exists: (p) => !p.includes('old-campaign'),
       join: (...parts) => parts.join('/').replace(/\/+/g, '/'),
       dirname: (p) => p.replace(/[\\/][^\\/]*$/, ''),

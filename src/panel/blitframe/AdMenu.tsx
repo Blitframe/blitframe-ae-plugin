@@ -21,9 +21,9 @@ export function AdMenu({
   ad: AdRef;
   stateOf: (projectId: string) => string | null;
   onPick: (p: Project) => void;
-  onRename: () => void;
+  onRename: (() => void) | null;
   onDuplicate: (() => void) | null;
-  onDelete: () => void;
+  onDelete: (() => void) | null;
   onAll: () => void;
 }) {
   const { blitframe } = useServices();
@@ -59,15 +59,17 @@ export function AdMenu({
       </button>
       {open && (
         <div className="menu down" role="menu" data-ad-menu>
-          <button role="menuitem" onClick={close(onRename)} data-ad-rename>
-            Rename
-          </button>
+          {onRename && (
+            <button role="menuitem" onClick={close(onRename)} data-ad-rename>
+              Rename
+            </button>
+          )}
           {onDuplicate && (
             <button role="menuitem" onClick={close(onDuplicate)} data-ad-duplicate>
               Duplicate
             </button>
           )}
-          <hr />
+          {(onDuplicate || onRename) && <hr />}
           <input
             type="search"
             aria-label="Search compositions"
@@ -93,10 +95,14 @@ export function AdMenu({
           <button role="menuitem" onClick={close(onAll)} data-ad-all>
             All Compositions
           </button>
-          <hr />
-          <button role="menuitem" className="danger-text" onClick={close(onDelete)} data-ad-delete>
-            Delete Composition…
-          </button>
+          {onDelete && (
+            <>
+              <hr />
+              <button role="menuitem" className="danger-text" onClick={close(onDelete)} data-ad-delete>
+                Delete Composition…
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

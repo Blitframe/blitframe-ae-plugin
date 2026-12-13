@@ -59,6 +59,16 @@ export class BlitframeApi {
     return this.json('GET', '/fonts' + queryString({ q, after, limit: 50 }), undefined, { signal });
   }
 
+  async attachmentExtensions(signal?: AbortSignal): Promise<string[]> {
+    const { files } = await this.json<{ files: { extension: string; kind: string; fontLicenseRequired?: boolean }[] }>(
+      'GET',
+      '/files/capabilities',
+      undefined,
+      { signal },
+    );
+    return files.filter((f) => f.kind !== 'font' && !f.fontLicenseRequired).map((f) => f.extension.toLowerCase());
+  }
+
   listProjects(query: { q?: string; exact?: boolean; before?: string | null; limit?: number } = {}, signal?: AbortSignal): Promise<Page<Project>> {
     return this.json(
       'GET',
@@ -79,7 +89,13 @@ export class BlitframeApi {
     idempotencyKey: string,
     signal?: AbortSignal,
   ): Promise<CreatedProject> {
-    const res = await this.send('POST', '/projects', { name, zipUploadId, fontLicenseAccepted }, { idempotencyKey, signal, timeoutMs: 120_000 });
+    // Get the project id as soon as the import starts, so the gallery can match it to the pending upload.
+    const res = await this.send(
+      'POST',
+      '/projects',
+      { name, zipUploadId, fontLicenseAccepted },
+      { idempotencyKey, signal, wait: 0, timeoutMs: 120_000 },
+    );
     return res.status === 202 ? { import: parse(res) } : { project: parse(res) };
   }
 
@@ -188,7 +204,7 @@ export class BlitframeApi {
       if (body !== undefined) headers['Content-Type'] = 'application/json';
       if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
       // The server holds the answer for up to wait seconds, so the request may take that long plus the trip.
-      if (options.wait) headers.Prefer = 'wait=' + options.wait;
+      if (options.wait !== undefined) headers.Prefer = 'wait=' + options.wait;
       const res = await this.http({
         method,
         url: this.apiBase + path,

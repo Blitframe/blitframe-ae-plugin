@@ -1,4 +1,4 @@
-import type { CompositionInfo, CompositionList, ExportCheck, InstalledFonts } from '../shared/bridge';
+import type { CompositionInfo, CompositionList, ExportCheck, InstalledFonts, ProjectFile, ProjectItems } from '../shared/bridge';
 
 // What the panel asks After Effects for besides an export or an import.
 
@@ -30,25 +30,38 @@ function findCompByName(name: string): CompItem | null {
 }
 
 // The root folder belongs to this open document. Its handle survives the first Save, unlike the file path.
-var documentRoot: FolderItem | null = null;
+var documentRoot: FolderItem;
 var documentId = '';
 
-export function compositions(first: number, count: number): CompositionList {
-  var list: CompositionInfo[] = [];
+function projectItems<T>(list: T[]): ProjectItems<T> {
   if (!app.project) {
     return { project: null, projectFolder: null, activeId: null, itemCount: 0, items: list };
   }
-  if (documentRoot !== app.project.rootFolder) {
-    documentRoot = app.project.rootFolder;
+  // AE invalidates the previous project's root on close. Even comparing that handle throws.
+  var root = app.project.rootFolder;
+  if (!documentId || !isValid(documentRoot) || documentRoot !== root) {
+    documentRoot = root;
     documentId = new Date().getTime() + '-' + Math.random();
   }
   var active = activeComp();
-  var total = app.project.numItems;
-  var end = Math.min(total, first + count - 1);
+  var file = app.project.file;
+  return {
+    documentId: documentId,
+    project: file ? file.displayName : null,
+    projectFolder: file ? file.parent.fsName : null,
+    activeId: active ? active.id : null,
+    itemCount: app.project.numItems,
+    items: list,
+  };
+}
+
+export function compositions(first: number, count: number): CompositionList {
+  var result = projectItems<CompositionInfo>([]);
+  var end = Math.min(result.itemCount, first + count - 1);
   for (var i = first; i <= end; i += 1) {
     var item = app.project.item(i);
     if (item instanceof CompItem) {
-      list.push({
+      result.items.push({
         id: item.id,
         name: item.name,
         width: item.width,
@@ -61,15 +74,29 @@ export function compositions(first: number, count: number): CompositionList {
       });
     }
   }
-  var file = app.project.file;
-  return {
-    documentId: documentId,
-    project: file ? file.displayName : null,
-    projectFolder: file ? file.parent.fsName : null,
-    activeId: active ? active.id : null,
-    itemCount: total,
-    items: list,
-  };
+  return result;
+}
+
+// Read source files on demand, including footage that no composition uses.
+export function projectFiles(first: number, count: number): ProjectItems<ProjectFile> {
+  var result = projectItems<ProjectFile>([]);
+  var end = Math.min(result.itemCount, first + count - 1);
+  for (var i = first; i <= end; i += 1) {
+    var item = app.project.item(i);
+    if (!(item instanceof FootageItem) || item.footageMissing) continue;
+    var file = item.file;
+    if (!file || !file.exists) continue;
+    var folder = item.parentFolder;
+    result.items.push({
+      name: item.name,
+      path: file.fsName,
+      folder: folder && folder !== app.project.rootFolder ? folder.name : '',
+      width: item.width,
+      height: item.height,
+      duration: item.mainSource.isStill ? 0 : item.duration,
+    });
+  }
+  return result;
 }
 
 export function openComposition(id: number): boolean {

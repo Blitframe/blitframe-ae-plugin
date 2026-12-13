@@ -2,12 +2,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import yazl from 'yazl';
 import { unzip } from '../../src/core/files/package';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 import { ApiError, BlitframeApi, type TokenSource } from '../../src/core/blitframe/api';
 import { fetchVersion } from '../../src/core/blitframe/fetch';
-import { checkComposition, FontLicenseRequired, publish } from '../../src/core/blitframe/publish';
+import { checkComposition, FontLicenseRequired, ImportInterrupted, publish } from '../../src/core/blitframe/publish';
 import { uploadFile } from '../../src/core/blitframe/transfer';
-import { createHttp, HttpCancelled } from '../../src/core/net/http';
+import { createHttp, HttpCancelled, NetworkError } from '../../src/core/net/http';
 import { fakeServer, json, node, tempDir, zip, type FakeServer } from './support';
 
 const http = createHttp(node, 'test');
@@ -355,6 +355,32 @@ describe('publish', () => {
       { fontLicenseAccepted: false },
     );
     expect(published.version.id).toBe('v1');
+  });
+
+  it('recovers a lost creation response and interrupted import without repeating the upload', async () => {
+    const fake = await fakeBlitframe({ importAsync: true });
+    const lost = new Set(['/v1/projects', '/v1/projects/p1/package/i1']);
+    const api = new BlitframeApi(
+      async (request) => {
+        const response = await http(request);
+        if (lost.delete(new URL(request.url).pathname)) throw new NetworkError('Lost response');
+        return response;
+      },
+      fake.server.url + '/v1',
+      tokens(),
+    );
+    const options = { fontLicenseAccepted: false };
+    const first = await publish({ node, zip, http, api }, exportFolder(), { kind: 'new', name: 'Sale' }, options).catch((err: unknown) => err);
+    assert(first instanceof ImportInterrupted);
+    const second = await first.resume().catch((err: unknown) => err);
+    assert(second instanceof ImportInterrupted);
+    await expect(second.resume()).resolves.toMatchObject({ projectId: 'p1', version: { id: 'v1' } });
+    const creates = fake.server.requests.filter((r) => r.url === '/v1/projects');
+    expect(creates).toHaveLength(2);
+    expect(creates[0].headers.prefer).toBe('wait=0');
+    expect(creates[0].headers['idempotency-key']).toEqual(creates[1].headers['idempotency-key']);
+    expect(creates[0].body).toEqual(creates[1].body);
+    expect(fake.server.requests.filter((r) => r.url === '/v1/uploads')).toHaveLength(1);
   });
 
   it('updates an existing project', async () => {

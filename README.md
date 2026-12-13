@@ -10,11 +10,22 @@ features—including advanced capabilities not supported by standard Lottie play
 
 For a complete list of [After Effects features](https://blitframe.com/docs/after-effects-support) supported by the Blitframe API, see the related documentation.
 
-The extension inputs folders and ZIPs on disk, or, once connected with a Blitframe account, straight with Blitframe:
-export creates or updates a project, import pulls any version of one.
+Use **Export** and **Import** for files on your computer. Sign in on the **Blitframe** tab to work with online compositions.
 
 - After Effects 2025 (25.0) or later.
 - A CEP panel: React for the panel, ExtendScript (written in TypeScript, compiled to one ES3 file) for After Effects.
+
+## Working with compositions
+
+From **My Compositions**, choose **From Composition** to start a separate Blitframe composition at version 1, even if the After Effects
+composition already has a link. To add a version, open the destination composition first and check **Send to** before confirming.
+
+Chat opens while the composition uploads. You can leave the chat and come back, or send prompts that will run in order once the upload
+succeeds. If it fails, the prompts stay on hold. Choose **Retry upload** to try again or **Check status** if Blitframe may already
+have received the composition. Keep the panel open until the upload finishes. Closing or reloading the panel clears waiting prompts.
+
+In chat, choose **+ Files** and **From After Effects project** to browse footage, including files outside the composition. Click a
+thumbnail to preview the file locally. Select the files you want and choose **Add files** to upload them.
 
 ## Dev environment setup (for those who plan to extend the functionality or contribute)
 

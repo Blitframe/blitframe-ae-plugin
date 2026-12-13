@@ -15,15 +15,15 @@ import { VALIDATOR_IDLE, ValidatorContext, type ValidatorApi, type ValidatorStat
 
 type Tab = 'blitframe' | 'export' | 'import';
 
-const TABS: { id: Tab; label: string; short: string; icon: IconName }[] = [
-  { id: 'blitframe', label: 'Blitframe', short: 'Blitframe', icon: 'cloud' },
-  { id: 'export', label: 'Export', short: 'Export', icon: 'film' },
+const TABS: { id: Tab; label: string; short: string; icon?: IconName }[] = [
+  { id: 'blitframe', label: 'Blitframe', short: 'Comps' },
+  { id: 'export', label: 'Export', short: 'Export', icon: 'upload' },
   { id: 'import', label: 'Import', short: 'Import', icon: 'download' },
 ];
 
-// The tab bar keeps all its tabs at every width: full names, then short ones, then icons with their names as tooltips.
+// Keep text for both transfer directions, even when the panel is docked at minimum width.
 const FULL_TABS = 520;
-const SHORT_TABS = 380;
+const SHORT_TABS = 280;
 
 function applyTheme(theme: { background: string; light: boolean }) {
   const root = document.documentElement;
@@ -35,7 +35,7 @@ export function App() {
   const services = useServices();
   const connection = useConnection();
   const width = usePanelWidth();
-  const tabs = width >= FULL_TABS ? 'full' : width >= SHORT_TABS ? 'short' : 'icons';
+  const tabs = width >= FULL_TABS ? 'full' : 'short';
   const [stored, setTab] = useStored<Tab>('tab', 'blitframe');
   const tab = TABS.some((t) => t.id === stored) ? stored : 'blitframe';
   const [, setThemeTick] = useState(0);
@@ -110,7 +110,8 @@ export function App() {
               tabIndex={tab === t.id ? 0 : -1}
               onClick={() => setTab(t.id)}
             >
-              {tabs === 'icons' ? <Icon name={t.icon} /> : tabs === 'short' ? t.short : t.label}
+              {width >= 400 && t.icon && <Icon name={t.icon} />}
+              {width < SHORT_TABS ? t.short : t.label}
             </button>
           ))}
         </nav>

@@ -1,9 +1,9 @@
-import type { CompositionList } from '../shared/bridge';
+import type { ProjectItems } from '../shared/bridge';
 
 const BATCH = 100;
 
 // AE's project indices include folders and footage and are one-based. Yield the host thread between batches.
-export async function readCompositions(read: (first: number, count: number) => Promise<CompositionList>): Promise<CompositionList> {
+export async function readProjectItems<T>(read: (first: number, count: number) => Promise<ProjectItems<T>>): Promise<ProjectItems<T>> {
   const first = await read(1, BATCH);
   const items = [...first.items];
   for (let i = BATCH + 1; i <= first.itemCount; i += BATCH) {
@@ -14,7 +14,7 @@ export async function readCompositions(read: (first: number, count: number) => P
       next.projectFolder !== first.projectFolder ||
       next.itemCount !== first.itemCount
     ) {
-      throw new Error('The After Effects project changed. Refresh the composition list.');
+      throw new Error('The After Effects project changed. Refresh the list.');
     }
     items.push(...next.items);
   }

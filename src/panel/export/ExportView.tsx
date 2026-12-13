@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CompositionList, ExporterSettings } from '../../shared/bridge';
 import { compSettings, destinationFor, projectSettings } from '../flows';
 import { errorMessage, usePanelWidth, useStored } from '../hooks';
-import { Icon, type IconName } from '../components/Icon';
+import { Icon } from '../components/Icon';
 import { useServices } from '../services';
 import { CompositionTable } from './CompositionTable';
 import { ProjectSettingsView } from './ProjectSettingsView';
@@ -22,11 +22,10 @@ export function ExportView({ visible, onOpenReport }: { visible: boolean; onOpen
   const [, setTick] = useState(0);
   const touched = useRef(false);
 
-  // The toolbar is one row from 640px; narrower, the export buttons and the other three get a row each; below 420px the other three
-  // become icon buttons beside the search.
+  // On narrow panels keep project settings beside Export and put list actions next to the search.
   const width = usePanelWidth();
   const stacked = width < 640;
-  const iconTools = width < 420;
+  const compact = width < 420;
 
   const refresh = useCallback(async () => {
     if (services.exporter.busy) return;
@@ -109,33 +108,40 @@ export function ExportView({ visible, onOpenReport }: { visible: boolean; onOpen
   }
 
   const none = !targets.length;
-  const tools: { label: string; icon: IconName; title: string; disabled?: boolean; onClick: () => void; data: string }[] = [
-    {
-      label: 'Apply Settings',
-      icon: 'clipboard',
-      title: remembered
-        ? 'Apply Settings: use the remembered settings for the selected compositions'
-        : 'Apply Settings: remember settings from a composition first',
-      disabled: none || !remembered,
-      onClick: () => {
-        history.setSettings(
-          project,
-          targets.map((c) => c.id),
-          remembered!,
-        );
-        setTick((t) => t + 1);
-      },
-      data: 'data-apply-settings',
-    },
-    { label: 'Refresh list', icon: 'refresh', title: 'Refresh list', onClick: () => void refresh(), data: 'data-refresh' },
-    {
-      label: 'Project Settings',
-      icon: 'sliders',
-      title: 'Project Settings',
-      onClick: () => setScreen({ kind: 'project' }),
-      data: 'data-open-project-settings',
-    },
-  ];
+  const projectSettingsButton = (
+    <button onClick={() => setScreen({ kind: 'project' })} data-open-project-settings>
+      Project Settings
+    </button>
+  );
+  const listTools = (
+    <>
+      <button
+        className={compact && comps.length ? 'apply-settings' : undefined}
+        title={remembered ? 'Apply remembered settings to selected compositions' : 'Remember settings from a composition first'}
+        disabled={none || !remembered}
+        onClick={() => {
+          history.setSettings(
+            project,
+            targets.map((c) => c.id),
+            remembered!,
+          );
+          setTick((t) => t + 1);
+        }}
+        data-apply-settings
+      >
+        Apply Settings
+      </button>
+      <button
+        className={compact && comps.length ? 'icon framed' : undefined}
+        title="Refresh list"
+        aria-label="Refresh list"
+        onClick={() => void refresh()}
+        data-refresh
+      >
+        {compact && comps.length ? <Icon name="refresh" /> : 'Refresh list'}
+      </button>
+    </>
+  );
   return section(
     <>
       <div className={'toolbar' + (stacked ? ' stacked' : '')}>
@@ -149,15 +155,13 @@ export function ExportView({ visible, onOpenReport }: { visible: boolean; onOpen
           >
             Export
           </button>
+          {compact && projectSettingsButton}
         </div>
         <span className="spacer" />
-        {!iconTools && (
+        {(!compact || !comps.length) && (
           <div className="group side">
-            {tools.map((t) => (
-              <button key={t.label} disabled={t.disabled} title={t.title} onClick={t.onClick} {...{ [t.data]: true }}>
-                {t.label}
-              </button>
-            ))}
+            {listTools}
+            {!compact && projectSettingsButton}
           </div>
         )}
       </div>
@@ -190,23 +194,7 @@ export function ExportView({ visible, onOpenReport }: { visible: boolean; onOpen
           onChooseFolder={(c) => void exports.chooseDestination(c)}
           onOpenReport={onOpenReport}
           onOpen={(c) => void host.openComposition(c.id)}
-          tools={
-            iconTools
-              ? tools.map((t) => (
-                  <button
-                    key={t.label}
-                    className="icon framed"
-                    aria-label={t.label}
-                    title={t.title}
-                    disabled={t.disabled}
-                    onClick={t.onClick}
-                    {...{ [t.data]: true }}
-                  >
-                    <Icon name={t.icon} />
-                  </button>
-                ))
-              : null
-          }
+          tools={compact ? listTools : null}
         />
       )}
     </>,

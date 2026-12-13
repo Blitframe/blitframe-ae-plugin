@@ -6,7 +6,7 @@ import type { Page, Project, Version } from '../../core/blitframe/types';
 import type { CompositionInfo, CompositionList } from '../../shared/bridge';
 import { errorMessage, useConnection, useMenu, usePanelWidth, useStored } from '../hooks';
 import { useImports } from '../import/useImports';
-import { useExports, type Link } from '../export/useExports';
+import type { Link } from '../export/useExports';
 import { Icon } from '../components/Icon';
 import { Mark } from '../components/Mark';
 import { useServices } from '../services';
@@ -15,16 +15,16 @@ import { AdsHome } from './AdsHome';
 import { DeleteAdDialog } from './DeleteAdDialog';
 import { AgentsPanel } from './AgentsPanel';
 import { UploadDialog } from './UploadDialog';
+import { UploadTask, type Upload } from './UploadTask';
 import { VersionsPanel } from './VersionsPanel';
 import { useRenders } from './useRenders';
-import { ChatView } from './ChatView';
+import { ChatView, instructions } from './ChatView';
 import { adKeyOf, Chats, useChats, type AdRef, type MadeVersion } from './chats';
 
-// Below this width the versions sit above the chat instead of on its right.
-const SIDE_BY_SIDE = 600;
+// A compact split leaves 260px for chat and 240px for versions, including the divider.
+const SIDE_BY_SIDE = 500;
 const SIDE_WIDTH = 360;
-const SIDE_MIN = 280;
-const CHAT_MIN = 300;
+const SIDE_MIN = 240;
 const LIST_HEIGHT = 100;
 const LIST_MIN = 56;
 
@@ -59,6 +59,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const connection = useConnection();
   const width = usePanelWidth();
   const [project, setProject] = useState<CompositionList | null>(null);
+  const [projectRead, setProjectRead] = useState<'loading' | 'ready' | 'failed'>('loading');
   const [savedWidth, setSavedWidth] = useStored('blitframe.sideWidth', SIDE_WIDTH);
   const [savedHeight, setSavedHeight] = useStored('blitframe.listHeight', LIST_HEIGHT);
   const [stored, setStored] = useStored<(AdRef & { workspaceId: string }) | null>('blitframe.openAd', null);
@@ -71,9 +72,11 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [selected, setSelected] = useState<{ id: string; play: boolean } | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [fresh, setFresh] = useState<Record<string, { number: number; ad: AdRef }>>({});
-  // Uploads in the order After Effects takes them; the first is the one running.
-  const [uploads, setUploads] = useState<{ id: number; projectId: string | null; name: string }[]>([]);
+  const [tasks, setTasks] = useState<Upload[]>([]);
+  const nextUpload = useRef(0);
+  const [localId, setLocalId] = useState<string | null>(null);
   const [uploadOpen, setUploadOpen] = useState<number | true | false>(false);
+  const [discarding, setDiscarding] = useState<AdRef | null>(null);
   const [creating, setCreating] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [waitingId, setWaitingId] = useState<string | null>(null);
@@ -88,13 +91,21 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   const signedIn = connection.status === 'signedIn';
   const workspaceId = signedIn ? connection.identity.workspaceId : '';
-  const ad: AdRef | null = stored && stored.workspaceId === workspaceId ? stored : null;
+  const uploads = tasks.filter((u) => u.workspaceId === workspaceId);
+  const uploadFor = (projectId: string) => uploads.find((u) => u.ad.projectId === projectId || u.status.importingProjectId === projectId);
+  const local = uploads.find((u) => u.ad.projectId === localId);
+  const ad: AdRef | null = local?.ad ?? (stored && stored.workspaceId === workspaceId ? stored : null);
+  const currentUpload = uploads.find((u) => sameAd(u.ad, ad));
   const adRef = useRef(ad);
   adRef.current = ad;
   const wide = width >= SIDE_BY_SIDE;
-  const clampWidth = (w: number) => Math.round(Math.min(Math.max(w, SIDE_MIN), Math.max(SIDE_MIN, Math.min(720, window.innerWidth - CHAT_MIN - 6))));
+  // Give chat just over half of a narrow panel. Keep the user's saved split for wider layouts.
+  const maxSide = Math.min(720, width - Math.min(306, Math.round(width * 0.52)));
+  const clampWidth = (w: number) => Math.round(Math.max(SIDE_MIN, Math.min(w, maxSide)));
   const clampHeight = (h: number) => Math.round(Math.min(Math.max(h, LIST_MIN), Math.max(LIST_MIN, window.innerHeight * 0.6)));
   const sideWidth = clampWidth(wide && drag !== null ? drag : savedWidth);
+  const chatWidth = wide ? width - sideWidth - 1 : width;
+  const versionsWidth = wide ? sideWidth : width;
   const listHeight = clampHeight(!wide && drag !== null ? drag : savedHeight);
 
   const notify = (text: string, more: Partial<Toast> = {}) => {
@@ -109,25 +120,27 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     const id = ++refreshId.current;
     try {
       const data = await host.compositions();
-      if (id === refreshId.current) setProject(data);
+      if (id === refreshId.current) {
+        setProject(data);
+        setProjectRead('ready');
+      }
       return data;
     } catch {
+      if (id === refreshId.current) setProjectRead('failed');
       return null;
     }
   }, [host, services.exporter]);
 
-  const sentRef = useRef<(published: Published, to: Link, comp: CompositionInfo) => void>(() => undefined);
-  const exports = useExports(
-    project,
-    async () => {
-      await refresh();
-      setVersionsTick((t) => t + 1);
-    },
-    onOpenReport,
-    (published, to, comp) => sentRef.current(published, to, comp),
-  );
-  const exportsRef = useRef(exports);
-  exportsRef.current = exports;
+  const readForPicker = () => {
+    setProjectRead('loading');
+    void refresh();
+  };
+
+  const showPicker = (id: number | true = true) => {
+    setUploadOpen(id);
+    readForPicker();
+  };
+
   const imports = useImports();
   const polling = useRef(false);
   const poll = useEffectEvent(async () => {
@@ -139,6 +152,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       if (id !== refreshId.current) return;
       if (
         !project ||
+        projectRead !== 'ready' ||
         info.documentId !== project.documentId ||
         info.project !== project.project ||
         info.projectFolder !== project.projectFolder ||
@@ -207,7 +221,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const adKey = ad ? adKeyOf(workspaceId, ad) : '';
 
   useEffect(() => {
-    if (!visible || !adKey) return;
+    if (!visible || !adKey || localId) return;
     const [, projectId, variation] = adKey.split('/');
     const controller = new AbortController();
     blitframe
@@ -222,21 +236,28 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
         setVersions((current) => (current?.key === adKey && current.page ? current : { key: adKey, page: null }));
       });
     return () => controller.abort();
-  }, [visible, adKey, versionsTick, blitframe]);
+  }, [visible, adKey, localId, versionsTick, blitframe]);
 
   const currentVersions = versions?.key === adKey ? versions : null;
   const firstPage = currentVersions?.page ?? null;
   const shownVersions = firstPage?.items ?? null;
-  const renders = useRenders(visible && ad ? ad.projectId : null, versionsTick, shownVersions, selected?.id ?? shownVersions?.[0]?.id);
+  const renders = useRenders(visible && ad && !local ? ad.projectId : null, versionsTick, shownVersions, selected?.id ?? shownVersions?.[0]?.id);
+
+  const goHome = () => {
+    setLocalId(null);
+    setStored(null);
+  };
 
   const openAd = (a: AdRef) => {
     setSuggested(null);
-    setStored({ projectId: a.projectId, name: a.name, variation: a.variation, workspaceId });
+    // A new upload has no server id until import succeeds. Never persist its local id.
+    const temporary = a.projectId.startsWith('upload-');
+    setLocalId(temporary ? a.projectId : null);
+    setStored(temporary ? null : { projectId: a.projectId, name: a.name, variation: a.variation, workspaceId });
     setSelected(null);
     setEditingName(false);
     setFresh(({ [a.projectId]: _seen, ...rest }) => rest);
     imports.clear();
-    exports.dismiss();
   };
 
   const renderNow = (versionId: string) => void renders.render(versionId).finally(() => setVersionsTick((t) => t + 1));
@@ -269,11 +290,11 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const working = chats.working();
 
   // After Effects does one thing at a time, so its work waits for the work before it.
-  const inAfterEffects = <T,>(fn: () => Promise<T>): Promise<T> => {
+  const inAfterEffects = useCallback(<T,>(fn: () => Promise<T>): Promise<T> => {
     const run = afterEffects.current.then(fn);
     afterEffects.current = run.catch(() => undefined);
     return run;
-  };
+  }, []);
 
   const fromAd = (c: CompositionInfo) => {
     const l = linkOf(c);
@@ -328,32 +349,58 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     }).finally(() => opening.current.delete(v.id));
   };
 
-  // The dialog closes at once; the upload waits for After Effects, then shows its progress on the ad.
   const upload = (comp: CompositionInfo, to: Link) => {
     setUploadOpen(false);
-    const id = Date.now() + Math.random();
-    setUploads((u) => [...u, { id, projectId: to.kind === 'existing' ? to.projectId : null, name: to.kind === 'new' ? to.name : to.projectName }]);
-    void inAfterEffects(async () => {
-      await exportsRef.current.requestExport('blitframe', [comp], true, to).catch(() => null);
-      setUploads((u) => u.filter((x) => x.id !== id));
-    });
+    const target: AdRef =
+      to.kind === 'new'
+        ? { projectId: 'upload-' + ++nextUpload.current, name: to.name, variation: 'main' }
+        : { projectId: to.projectId, name: to.projectName, variation: to.variation };
+    const pending = uploadFor(target.projectId);
+    if (pending) {
+      openAd(pending.ad);
+      notify('Finish the current upload before sending another version.');
+      return;
+    }
+    const status = { text: 'Waiting for After Effects', paused: false };
+    const task = { ad: target, comp, to, workspaceId, documentId: project?.documentId, status };
+    setTasks((all) => [...all, task]);
+    openAd(target);
   };
 
-  sentRef.current = (published, to, comp) => {
-    const name = to.kind === 'new' ? to.name : to.projectName;
-    const a: AdRef = { projectId: published.projectId, name, variation: to.kind === 'existing' ? to.variation : 'main' };
+  const completeUpload = (task: Upload, published: Published | null) => {
+    setDiscarding((pending) => (pending === task.ad ? null : pending));
+    setTasks((all) => all.filter((u) => u.ad !== task.ad));
+    const a = published && { ...task.ad, projectId: published.projectId };
+    const here = sameAd(adRef.current, task.ad);
+    chats.finishUpload(
+      adKeyOf(task.workspaceId, task.ad),
+      task.to.kind === 'new',
+      a && published && task.workspaceId === workspaceId
+        ? { ad: a, key: adKeyOf(workspaceId, a), instructions: instructions(a, false, published.version.number) }
+        : undefined,
+    );
+    if (task.to.kind === 'new' && here && !a) goHome();
+    if (task.workspaceId !== workspaceId) return;
+    if (!published || !a) {
+      setHomeTick((t) => t + 1);
+      notify(task.status.text === 'Check upload status' ? 'Upload dismissed. Check Compositions for the result.' : 'Upload cancelled');
+      return;
+    }
     const v = published.version;
     if (v.renderable) renderNow(v.id);
     setHomeTick((t) => t + 1);
     setVersionsTick((t) => t + 1);
-    const current = adRef.current;
-    if (!current || sameAd(current, a)) {
-      if (!current) openAd(a);
+    if (here) {
+      if (task.to.kind === 'new') openAd(a);
+      setVersions({
+        key: adKeyOf(workspaceId, a),
+        page: { items: [v, ...(shownVersions ?? []).filter((old) => old.id !== v.id)], next: firstPage?.next ?? null },
+      });
       setSelected({ id: v.id, play: true });
-      notify('Sent ' + (v.name || comp.name) + ' as version ' + v.number);
+      notify('Sent ' + (v.name || task.comp.name) + ' as version ' + v.number);
     } else {
       setFresh((f) => ({ ...f, [a.projectId]: { number: v.number, ad: a } }));
-      notify('Sent ' + (v.name || comp.name) + ' as version ' + v.number + ' of ' + name, { action: { label: 'Open', run: () => openAd(a) } });
+      notify('Sent ' + (v.name || task.comp.name) + ' as version ' + v.number + ' of ' + a.name, { action: { label: 'Open', run: () => openAd(a) } });
     }
   };
 
@@ -435,8 +482,31 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     notify('Deleted ' + a.name);
   };
 
+  const ready = agents?.some((a) => a.found && a.signedIn && a.command && a.id !== 'gemini') ?? false;
   const section = (content: ReactNode) => (
     <section className="view" role="tabpanel" id="view-blitframe" aria-labelledby="tab-blitframe" hidden={!visible}>
+      {tasks.map((task) => (
+        <UploadTask
+          key={adKeyOf(task.workspaceId, task.ad)}
+          upload={task}
+          open={task === currentUpload}
+          inlineErrors={ready}
+          project={project}
+          schedule={inAfterEffects}
+          refresh={async () => {
+            await refresh();
+          }}
+          onOpenReport={onOpenReport}
+          onStatus={(status) => {
+            setTasks((all) => all.map((u) => (u.ad === task.ad ? { ...u, status } : u)));
+            if (status.paused && !task.status.paused && task.workspaceId === workspaceId && !sameAd(task.ad, ad)) {
+              notify(task.ad.name + ' · ' + status.text, { error: true });
+            }
+          }}
+          onComplete={(published) => completeUpload(task, published)}
+          onBack={goHome}
+        />
+      ))}
       {content}
     </section>
   );
@@ -481,18 +551,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     );
   }
 
-  const progress = exports.progress;
-  const uploadText = (projectId: string | null) => {
-    const u = uploads.find((x) => x.projectId === projectId);
-    if (!u) return null;
-    return u === uploads[0] && progress
-      ? (progress.step || 'Uploading') + (progress.fraction === null ? '…' : ' · ' + Math.round(progress.fraction * 100) + '%')
-      : 'Waiting for After Effects';
-  };
-  const newUpload = uploads.find((x) => x.projectId === null);
-  const ready = agents?.some((a) => a.found && a.signedIn && a.command && a.id !== 'gemini') ?? false;
-  const overlay = exports.screen;
-
+  const openProject = (p: Project) => openAd(uploadFor(p.id)?.ad ?? { projectId: p.id, name: p.name, variation: 'main' });
   const toastView = toast && (
     <div className={'toast' + (toast.error ? ' error' : '')} role="status" key={toast.id} data-toast>
       <Icon name={toast.error ? 'warn' : 'ok'} />
@@ -524,8 +583,10 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   const dialog = uploadOpen && (
     <UploadDialog
-      key={workspaceId + '/' + projectKey}
+      key={workspaceId + '/' + projectKey + '/' + (projectRead === 'ready' && comps.length > 0)}
       comps={comps}
+      readState={projectRead}
+      onRetry={readForPicker}
       activeId={typeof uploadOpen === 'number' ? uploadOpen : (project?.activeId ?? null)}
       linkOf={linkOf}
       openAd={ad}
@@ -534,25 +595,25 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     />
   );
 
+  if (currentUpload?.status.paused && !currentUpload.status.failure) return section(null);
+
   if (!ad)
     return section(
       <>
-        {overlay}
-        <div className="bf-home" hidden={!!overlay}>
-          {exports.banners}
+        <div className="bf-home">
           <AdsHome
             tick={homeTick}
             stateOf={(projectId) => ({
               working: [...working.values()].some((w) => w.projectId === projectId),
               ready: fresh[projectId]?.number ?? null,
-              uploading: uploadText(projectId),
             })}
             inAfterEffects={fromHere}
-            newUpload={newUpload ? { name: newUpload.name, text: uploadText(null) ?? '' } : null}
+            uploads={uploads}
+            onOpenUpload={openAd}
             creating={creating}
-            onOpen={(p) => openAd({ projectId: p.id, name: p.name, variation: 'main' })}
+            onOpen={openProject}
             onNew={() => void createAd()}
-            onUpload={() => setUploadOpen(true)}
+            onUpload={() => showPicker()}
             onRename={(p, name) => rename(name, { projectId: p.id, name: p.name, variation: 'main' })}
             onDuplicate={(p) => p.headVersionId && void duplicate(p.name, p.headVersionId)}
             onDelete={(p) => setDeleting({ ad: { projectId: p.id, name: p.name, variation: 'main' }, busy: false, error: null })}
@@ -565,12 +626,24 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     );
 
   const newest = shownVersions?.[0] ?? null;
+  const failure = currentUpload?.status.failure;
+  const waiting = chats.draft(adKey).waiting.length;
+  const cancelUpload =
+    currentUpload?.status.cancel &&
+    (() => {
+      const draft = chats.draft(adKey);
+      if (currentUpload.to.kind === 'new' && (draft.waiting.length || draft.text.trim() || draft.files.length)) {
+        setDiscarding(currentUpload.ad);
+      } else currentUpload.status.cancel?.();
+    });
   const poster = newest ? renders.posterOf(newest) : null;
-  const format = newest?.composition
-    ? aspect(newest.composition.width, newest.composition.height) + ' · ' + clock(newest.composition.durationSeconds)
-    : shownVersions
-      ? 'No versions yet'
-      : '';
+  const format = currentUpload
+    ? aspect(currentUpload.comp.width, currentUpload.comp.height) + ' · ' + clock(currentUpload.comp.duration)
+    : newest?.composition
+      ? aspect(newest.composition.width, newest.composition.height) + ' · ' + clock(newest.composition.durationSeconds)
+      : shownVersions
+        ? 'No versions yet'
+        : '';
   const others = new Map<string, { ad: AdRef; working: boolean; text: string }>();
   for (const w of working.values()) if (!sameAd(w, ad)) others.set(w.projectId, { ad: w, working: true, text: 'Working…' });
   for (const f of Object.values(fresh))
@@ -613,17 +686,16 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   return section(
     <>
-      {overlay}
       <div
         className={'bf-body' + (wide ? '' : ' stack')}
         data-agent-setup={(!imports.started && agents && !ready && !suggested) || undefined}
-        style={{ ['--side' as string]: sideWidth + 'px' }}
-        hidden={!!overlay}
+        data-failed-upload={!!failure || undefined}
+        style={{ ['--side' as string]: versionsWidth + 'px' }}
       >
-        <div className="bf-head ad-head">
-          <button className="quiet ad-back" onClick={() => setStored(null)} title="All Compositions" data-back>
+        <div className="bf-head ad-head" data-compact={chatWidth <= 340 || undefined}>
+          <button className="quiet ad-back" onClick={goHome} title="All Compositions" data-back>
             <Icon name="back" />
-            <span>Compositions</span>
+            <span>{chatWidth < 420 ? 'Comps' : 'Compositions'}</span>
           </button>
           <span className="thumb">{poster && <img src={poster} alt="" />}</span>
           <div className="ad-title">
@@ -645,19 +717,20 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
               <AdMenu
                 ad={ad}
                 stateOf={(projectId) =>
-                  [...working.values()].some((w) => w.projectId === projectId)
+                  uploadFor(projectId)?.status.text ??
+                  ([...working.values()].some((w) => w.projectId === projectId)
                     ? 'Working…'
                     : fresh[projectId]
                       ? 'Version ' + fresh[projectId].number + ' ready'
                       : fromHere.has(projectId)
                         ? 'In After Effects'
-                        : null
+                        : null)
                 }
-                onPick={(p) => openAd({ projectId: p.id, name: p.name, variation: 'main' })}
-                onRename={() => setEditingName(true)}
+                onPick={openProject}
+                onRename={currentUpload ? null : () => setEditingName(true)}
                 onDuplicate={newest ? () => void duplicate(ad.name, newest.id) : null}
-                onDelete={() => setDeleting({ ad, busy: false, error: null })}
-                onAll={() => setStored(null)}
+                onDelete={currentUpload ? null : () => setDeleting({ ad, busy: false, error: null })}
+                onAll={goHome}
               />
             )}
             <span className="ad-format muted ellipsis" title={format}>
@@ -701,13 +774,13 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             </div>
           )}
         </div>
-        <aside className="bf-side" aria-label="Versions" data-side>
+        <aside className={'bf-side' + (failure ? ' failed' : '')} aria-label="Versions" data-side data-compact={versionsWidth < 360 || undefined}>
           <VersionsPanel
             key={adKey}
             projectId={ad.projectId}
             variation={ad.variation}
             firstPage={firstPage}
-            loading={!currentVersions}
+            loading={!currentVersions && !local}
             empty={
               <p className="error-text" role="alert">
                 Couldn’t load versions.{' '}
@@ -728,19 +801,46 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             busy={false}
             waitingId={waitingId}
             replaceName={hereComp?.name ?? null}
-            uploading={uploadText(ad.projectId)}
-            onCancelUpload={uploads[0]?.projectId === ad.projectId && progress ? () => void exports.cancel() : undefined}
+            upload={currentUpload}
+            onCancelUpload={currentUpload?.status.failure ? undefined : cancelUpload}
             listHeight={wide ? null : listHeight}
+            compact={versionsWidth < 300}
             renders={renders}
             onSelect={(v, play = true) => setSelected({ id: v.id, play })}
             onOpen={openVersion}
             onOpenUrl={(url) => services.openUrl(url)}
-            onUpload={() => setUploadOpen(true)}
-            onRestore={(v) => void restore(v)}
+            onUpload={() => showPicker()}
+            onRestore={currentUpload ? undefined : (v) => void restore(v)}
             onCopy={(v) => void duplicate(ad.name + ' v' + v.number, v.id)}
             sendName={hereComp?.name ?? null}
-            onSend={hereComp ? () => setUploadOpen(hereComp.id) : null}
+            onSend={hereComp ? () => showPicker(hereComp.id) : null}
           />
+          {failure && (
+            <div className="upload-failure" role="alert" data-upload-failure data-run-item="failed">
+              <strong title={failure.message}>
+                <Icon name="warn" />
+                {currentUpload.status.text}
+              </strong>
+              <p>{failure.message}</p>
+              {waiting > 0 && (
+                <p className="muted">
+                  {failure.retryLabel === 'Check status'
+                    ? 'Messages will wait for confirmation.'
+                    : waiting === 1
+                      ? 'Your message will run after a successful retry.'
+                      : 'Your messages will run in order after a successful retry.'}
+                </p>
+              )}
+              <div>
+                <button className="primary" onClick={failure.retry} data-upload-retry>
+                  {failure.retryLabel}
+                </button>
+                <button onClick={cancelUpload} data-upload-dismiss>
+                  {failure.retryLabel === 'Check status' ? 'Dismiss' : 'Cancel'}
+                </button>
+              </div>
+            </div>
+          )}
         </aside>
         <div
           className="bf-split"
@@ -772,17 +872,17 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
               </button>
             </div>
           )}
-          {exports.banners}
           {content && <div className="bf-content">{content}</div>}
           {/* Kept, hidden, under the import log: a draft and its attachments outlast an import. */}
-          {agents && shownVersions && (
+          {agents && (shownVersions || currentUpload) && (
             <div className="bf-chat" hidden={!!content}>
               <ChatView
-                key={adKey}
+                key={chats.draft(adKey).key}
                 chats={chats}
                 adKey={adKey}
                 ad={ad}
-                empty={shownVersions.length === 0}
+                empty={!currentUpload && shownVersions?.length === 0}
+                upload={currentUpload?.status}
                 agents={agents}
                 folder={project?.projectFolder ?? null}
                 disabled={false}
@@ -792,7 +892,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
                 before={() => blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((page) => page.items[0]?.number ?? 0)}
                 onFirstMessage={(text) => ad.name === UNTITLED && void rename(nameFrom(text), ad)}
                 onOpenVersion={(id, replace) => {
-                  const v = shownVersions.find((x) => x.id === id);
+                  const v = shownVersions?.find((x) => x.id === id);
                   if (v) openVersion(v, replace);
                 }}
               />
@@ -802,6 +902,24 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       </div>
       {dialog}
       {deleteDialog}
+      {discarding && currentUpload?.ad === discarding && currentUpload.status.cancel && (
+        <div className="dialog-backdrop" onKeyDown={(e) => e.key === 'Escape' && setDiscarding(null)}>
+          <div className="dialog" role="alertdialog" aria-modal="true" aria-label="Discard unsent messages?">
+            <div className="dialog-head">
+              <h2>Discard unsent messages?</h2>
+            </div>
+            <p>This closes the chat and discards its waiting messages and draft. Your composition stays in After Effects.</p>
+            <div className="dialog-foot">
+              <button autoFocus onClick={() => setDiscarding(null)}>
+                Keep chat
+              </button>
+              <button className="danger" onClick={currentUpload.status.cancel} data-discard-upload>
+                Discard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {toastView}
     </>,
   );

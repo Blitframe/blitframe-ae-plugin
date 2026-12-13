@@ -56,11 +56,13 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           className="chip"
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-label={'Account menu for ' + state.identity.workspaceName}
           title={state.identity.workspaceName + ' · ' + state.identity.email}
           onClick={() => setOpen(!open)}
           data-account-menu
         >
           <span className="dot" aria-hidden="true" />
+          <Icon name="account" className="account-icon" />
           <span className="name">{state.identity.workspaceName || 'Blitframe'}</span>
           <Icon name={open ? 'chevronUp' : 'chevronDown'} />
           {update && <span className="update-dot" title={'Version ' + update.version + ' is available'} data-update-dot />}
@@ -69,7 +71,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
         state.status !== 'connecting' && (
           <button
             className={compact ? 'chip' : 'icon'}
-            aria-label={compact ? undefined : 'Help and version'}
+            aria-label="Help and version"
             title={compact ? 'Not connected to Blitframe' : undefined}
             aria-haspopup="menu"
             aria-expanded={open}
@@ -79,6 +81,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
             {compact && (
               <>
                 <span className="dot off" aria-hidden="true" />
+                <Icon name="account" className="account-icon" />
                 <span className="name">Not connected</span>
               </>
             )}

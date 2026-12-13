@@ -43,6 +43,19 @@ export interface Shown {
   files: string[];
 }
 
+export interface Attached {
+  path: string;
+  upload: string | null;
+  failed: boolean;
+}
+
+interface Draft {
+  key: string;
+  text: string;
+  files: Attached[];
+  waiting: (Queued & { chatId: string; files: Attached[] })[];
+}
+
 // A message written while the agent works, sent when the turn ends or sooner on request.
 export interface Queued {
   id: string;
@@ -68,6 +81,7 @@ export const adKeyOf = (workspaceId: string, ad: { projectId: string; variation:
 // switching tabs keeps a turn running. Only Stop, or closing After Effects, ends one.
 export class Chats {
   private cache = new Map<string, Chat>();
+  private drafts = new Map<string, Draft>();
   private gone = new Set<string>();
   private runs = new Map<string, { handle: RunHandle; ad: AdRef; started: boolean }>();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
@@ -96,6 +110,55 @@ export class Chats {
 
   list(adKey: string): ChatEntry[] {
     return this.services.store.get<ChatEntry[] | null>('chats.' + adKey, null) ?? [];
+  }
+
+  // Keep local paths and unsubmitted text in memory only. An attachment may finish after the project gets its real id.
+  draft(adKey: string): Draft {
+    let draft = this.drafts.get(adKey);
+    if (!draft) {
+      draft = { key: adKey, text: '', files: [], waiting: [] };
+      this.drafts.set(adKey, draft);
+    }
+    return draft;
+  }
+
+  editDraft(draft: Draft, patch: Partial<Draft>) {
+    Object.assign(draft, patch);
+    this.emit();
+  }
+
+  waitForUpload(adKey: string, chatId: string, message: Omit<Queued, 'id'>, files: Attached[]) {
+    const draft = this.draft(adKey);
+    const entry = { ...message, chatId, files, id: String(++this.queuedCount) };
+    this.editDraft(draft, { waiting: [...draft.waiting, entry] });
+  }
+
+  // Keep these separate from a running agent's queue. Finishing a previous turn must never send them to the old version.
+  finishUpload(source: string, temporary: boolean, destination?: { ad: AdRef; key: string; instructions: string }) {
+    const draft = this.drafts.get(source);
+    if (temporary) {
+      this.drafts.delete(source);
+      for (const key of this.cache.keys()) if (key.startsWith(source + '/')) this.cache.delete(key);
+    }
+    if (!draft) return;
+    const waiting = draft.waiting;
+    draft.waiting = [];
+    if (!destination) {
+      if (!temporary && waiting.length) {
+        draft.text = [...waiting.map((w) => w.shown.text), draft.text].filter(Boolean).join('\n\n');
+        draft.files = [...waiting.flatMap((w) => w.files), ...draft.files];
+      }
+      return;
+    }
+    const { ad, key: adKey, instructions } = destination;
+    this.drafts.set(adKey, draft);
+    if (!waiting.length) return;
+    const key = adKey + '/' + waiting[0].chatId;
+    const before = () =>
+      this.services.blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((p) => p.items[0]?.number ?? 0);
+    this.services.store.set('chat.last.' + adKey, waiting[0].chatId);
+    for (const { shown, request } of waiting) this.enqueue(key, ad, { shown, request }, before, () => instructions);
+    this.sendNext(key);
   }
 
   get(key: string): Chat {
@@ -185,6 +248,7 @@ export class Chats {
   // A deleted project's chats go with it, in every variation; a turn it stopped writes nothing after.
   forget(prefix: string) {
     this.gone.add(prefix);
+    for (const key of this.drafts.keys()) if (key.startsWith(prefix)) this.drafts.delete(key);
     for (const key of [...this.cache.keys()]) if (key.startsWith(prefix)) this.cache.delete(key);
     for (const kind of ['chat.', 'chats.', 'chat.last.']) this.services.store.removeAll(kind + prefix);
   }
@@ -207,6 +271,15 @@ export class Chats {
     this.runs.set(key, { handle: { done: Promise.resolve(), cancel: () => pending.abort() }, ad, started: false });
     this.emit();
     const start = await before().catch(() => 0);
+    const current = this.services.connection.current;
+    if (current.status !== 'signedIn' || !adKey.startsWith(current.identity.workspaceId + '/')) {
+      this.queues.delete(key);
+      update((c) => ({
+        ...c,
+        messages: [...c.messages, { role: 'error', text: 'The workspace changed. Return to the original workspace to send this message.' }],
+      }));
+      return this.finish(key, ad, [], start);
+    }
     if (pending.signal.aborted) return this.finish(key, ad, null, start);
     const edits = new Set<string>();
     const made: MadeVersion[] = [];
@@ -285,12 +358,13 @@ export class Chats {
     this.set(key, { ...this.get(key), running: false });
     const shown = await this.ended(ad, made, before).catch(() => null);
     if (shown) this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'version', version: shown }] });
+    this.sendNext(key);
+  }
+
+  private sendNext(key: string) {
+    if (this.isGone(key) || this.runs.has(key)) return;
     const next = this.queues.get(key)?.shift();
-    if (!next || this.isGone(key)) return;
-    if (this.runs.has(key)) {
-      this.queues.get(key)?.unshift(next);
-      return;
-    }
+    if (!next) return;
     const request = { ...next.item.request, instructions: next.instructions(), session: this.get(key).sessions[next.item.request.agent] ?? null };
     void this.send(key, next.ad, request, next.before, next.item.shown);
   }

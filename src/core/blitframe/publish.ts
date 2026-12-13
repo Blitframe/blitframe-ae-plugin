@@ -1,6 +1,6 @@
 import type { NodeApis, ZipModules } from '../node';
 import { createZip, hasFontFiles, packageFiles } from '../files/package';
-import { HttpCancelled, type HttpClient } from '../net/http';
+import { HttpCancelled, NetworkError, type HttpClient } from '../net/http';
 import { ApiError, type BlitframeApi } from './api';
 import { uploadFile } from './transfer';
 import type { LocalFont } from '../exporter/session';
@@ -16,11 +16,19 @@ export type PublishStep = 'zipping' | 'uploading' | 'importing';
 export interface PublishProgress {
   step: PublishStep;
   fraction: number | null;
+  projectId?: string;
 }
 
 export interface Published {
   projectId: string;
   version: Version;
+}
+
+// The server may already have accepted the ZIP. Reuse the same upload and key until it gives a definite answer.
+export class ImportInterrupted extends Error {
+  constructor(readonly resume: (signal?: AbortSignal) => Promise<Published>) {
+    super('Blitframe may still be importing this composition. Check its status when you’re connected again.');
+  }
 }
 
 export class FontLicenseRequired extends Error {
@@ -136,30 +144,43 @@ export async function publish(
     });
     if (upload.status === 'failed') throw new ApiError(422, upload.error?.code ?? 'upload_failed', upload.error?.message ?? 'The upload failed.');
 
-    options.onProgress?.({ step: 'importing', fraction: null });
-    // One key per publish: a retry after a dropped connection gets the same project or version instead of a second one.
     const key = node.crypto.randomBytes(16).toString('hex');
-    if (target.kind === 'new') {
-      const created = await api.createProject(target.name, upload.id, options.fontLicenseAccepted, key, options.signal);
-      if (created.project) {
-        if (!created.project.headVersionId) throw new ApiError(500, 'no_version', 'Blitframe made the project without a version.');
-        return { projectId: created.project.id, version: await api.getVersion(created.project.headVersionId, options.signal) };
+    let started: ZipImport | undefined;
+    const submit = async (signal?: AbortSignal): Promise<Published> => {
+      options.onProgress?.({ step: 'importing', fraction: null, projectId: started?.projectId });
+      try {
+        if (!started) {
+          if (target.kind === 'new') {
+            const created = await api.createProject(target.name, upload.id, options.fontLicenseAccepted, key, signal);
+            if (created.project) {
+              if (!created.project.headVersionId) throw new ApiError(500, 'no_version', 'Blitframe made the project without a version.');
+              return { projectId: created.project.id, version: await api.getVersion(created.project.headVersionId, signal) };
+            }
+            started = created.import!;
+          } else {
+            const imported = await api.importPackage(
+              target.projectId,
+              {
+                zipUploadId: upload.id,
+                expectedHeadVersionId: target.expectedHeadVersionId,
+                fontLicenseAccepted: options.fontLicenseAccepted,
+                variation: target.variation,
+              },
+              key,
+              signal,
+            );
+            if (imported.version) return { projectId: target.projectId, version: imported.version };
+            started = imported.import!;
+          }
+          options.onProgress?.({ step: 'importing', fraction: null, projectId: started.projectId });
+        }
+        return await waitForImport(api, started, signal);
+      } catch (err) {
+        if (err instanceof NetworkError || (err instanceof ApiError && err.status >= 500)) throw new ImportInterrupted(submit);
+        throw err;
       }
-      return waitForImport(api, created.import!, options.signal);
-    }
-    const imported = await api.importPackage(
-      target.projectId,
-      {
-        zipUploadId: upload.id,
-        expectedHeadVersionId: target.expectedHeadVersionId,
-        fontLicenseAccepted: options.fontLicenseAccepted,
-        variation: target.variation,
-      },
-      key,
-      options.signal,
-    );
-    if (imported.version) return { projectId: target.projectId, version: imported.version };
-    return waitForImport(api, imported.import!, options.signal);
+    };
+    return submit(options.signal);
   } finally {
     // A temp folder left behind is harmless; failing to remove it must not hide how the publish went.
     try {

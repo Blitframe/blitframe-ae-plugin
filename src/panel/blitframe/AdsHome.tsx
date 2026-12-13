@@ -5,6 +5,8 @@ import { Icon } from '../components/Icon';
 import { Pager, useCursorPage } from '../components/Paging';
 import { useMenu } from '../hooks';
 import { useServices } from '../services';
+import type { AdRef } from './chats';
+import type { Upload } from './UploadTask';
 
 const COLUMN = 180;
 const GAP = 12;
@@ -15,7 +17,6 @@ const shapeOf = (p: { width?: number | null; height?: number | null }) =>
 export interface AdState {
   working: boolean;
   ready: number | null;
-  uploading: string | null;
 }
 
 // The workspace's ads, newest first, with what is going on in each: an agent working, a version that finished while the person was
@@ -24,7 +25,8 @@ export function AdsHome({
   tick,
   stateOf,
   inAfterEffects,
-  newUpload,
+  uploads,
+  onOpenUpload,
   creating,
   onOpen,
   onNew,
@@ -36,7 +38,8 @@ export function AdsHome({
   tick: number;
   stateOf: (projectId: string) => AdState;
   inAfterEffects: Set<string>;
-  newUpload: { name: string; text: string } | null;
+  uploads: Upload[];
+  onOpenUpload: (a: AdRef) => void;
   creating: boolean;
   onOpen: (p: Project) => void;
   onNew: () => void;
@@ -79,15 +82,13 @@ export function AdsHome({
 
   const card = (p: Project) => {
     const s = stateOf(p.id);
-    const sub = s.uploading
-      ? s.uploading
-      : s.working
-        ? 'Working…'
-        : s.ready
-          ? 'Version ' + s.ready + ' ready'
-          : p.headVersionId
-            ? 'Made ' + ago(Date.parse(p.createdAt))
-            : 'No versions yet';
+    const sub = s.working
+      ? 'Working…'
+      : s.ready
+        ? 'Version ' + s.ready + ' ready'
+        : p.headVersionId
+          ? 'Made ' + ago(Date.parse(p.createdAt))
+          : 'No versions yet';
     return (
       <div
         key={p.id}
@@ -134,8 +135,8 @@ export function AdsHome({
             <button className="ad-text" title={p.name} data-ad-card-open>
               <strong className="ellipsis">{p.name}</strong>
               <span className={'ad-sub ellipsis' + (s.ready && !s.working ? ' accent' : ' muted')}>
-                {(s.working || s.uploading) && <Icon name="spinner" className="spin" />}
-                {s.ready && !s.working && !s.uploading && <span className="dot" />}
+                {s.working && <Icon name="spinner" className="spin" />}
+                {s.ready && !s.working && <span className="dot" />}
                 {sub}
               </span>
             </button>
@@ -176,19 +177,20 @@ export function AdsHome({
   };
 
   const cards: { shape: number; node: ReactNode }[] = [];
-  if (newUpload)
+  const pending = uploads.filter((u) => !q || u.ad.name.toLowerCase().includes(q.toLowerCase()));
+  for (const { ad, status, comp } of pending)
     cards.push({
-      shape: 9 / 16,
+      shape: shapeOf(comp),
       node: (
-        <div key="uploading" className="ad-card uploading" data-ad-uploading>
-          <span className="ad-thumb">
-            <Icon name="spinner" className="spin" />
+        <button key={ad.projectId} className="ad-card uploading" onClick={() => onOpenUpload(ad)} data-ad-card={ad.projectId} data-ad-uploading>
+          <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(comp)) }}>
+            {status.paused ? <Icon name="warn" /> : <Icon name="spinner" className="spin" />}
           </span>
           <span className="ad-text">
-            <strong className="ellipsis">{newUpload.name}</strong>
-            <span className="muted ellipsis">{newUpload.text}</span>
+            <strong className="ellipsis">{ad.name}</strong>
+            <span className={status.paused ? 'ellipsis' : 'muted ellipsis'}>{status.text}</span>
           </span>
-        </div>
+        </button>
       ),
     });
   if (!list && !error)
@@ -202,7 +204,8 @@ export function AdsHome({
           </div>
         ),
       });
-  for (const p of list ?? []) cards.push({ shape: shapeOf(p), node: card(p) });
+  for (const p of list ?? [])
+    if (!uploads.some((u) => u.ad.projectId === p.id || u.status.importingProjectId === p.id)) cards.push({ shape: shapeOf(p), node: card(p) });
 
   // Newest first across the top: each card goes to the column that is shortest so far.
   const stacks = Array.from({ length: columns }, () => ({ height: 0, nodes: [] as ReactNode[] }));
@@ -212,16 +215,20 @@ export function AdsHome({
     shortest.height += c.shape + 0.35;
   }
 
-  const none = !controls.index && !!list && list.length === 0 && !newUpload && !query.trim();
+  const none = !controls.index && !!list && list.length === 0 && !pending.length && !query.trim();
+  const fromLabel = 'From Composition';
+  const newLabel = creating ? 'Creating…' : 'New Composition';
   const actions = (
     <>
-      <button onClick={onUpload} data-home-upload>
+      <button onClick={onUpload} title="Create a new Blitframe composition from After Effects" aria-label={fromLabel} data-home-upload>
         <Icon name="arrowUp" />
-        <span>From Composition</span>
+        <span className="full-label">{fromLabel}</span>
+        <span className="short-label">From Comp</span>
       </button>
-      <button className="primary" disabled={creating} onClick={onNew} data-home-new>
-        <Icon name="plus" />
-        <span>{creating ? 'Creating…' : 'New Composition'}</span>
+      <button className="primary" disabled={creating} onClick={onNew} title={newLabel} aria-label={newLabel} data-home-new>
+        <Icon name={creating ? 'spinner' : 'plus'} />
+        <span className="full-label">{newLabel}</span>
+        <span className="short-label">{creating ? newLabel : 'New Comp'}</span>
       </button>
     </>
   );
@@ -229,7 +236,10 @@ export function AdsHome({
   return (
     <div className="home" ref={home} data-home>
       <div className="home-head">
-        <h1>My Compositions</h1>
+        <h1 aria-label="My Compositions">
+          <span className="full-label">My Compositions</span>
+          <span className="short-label">My Comps</span>
+        </h1>
         {!none && (
           <>
             <label className="home-search">
@@ -273,7 +283,7 @@ export function AdsHome({
           <div className="home-actions">{actions}</div>
         </div>
       )}
-      {list && list.length === 0 && !newUpload && !none && (
+      {list && list.length === 0 && !pending.length && !none && (
         <div className="home-empty" data-home-empty>
           <span className="home-empty-icon">
             <Icon name="search" />

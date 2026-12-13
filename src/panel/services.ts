@@ -10,6 +10,7 @@ import type {
   ImportPayload,
   ImportResult,
   InstalledFonts,
+  ProjectFile,
   SelectedProperty,
 } from '../shared/bridge';
 import type { ConnectionState } from '../core/auth/session';
@@ -29,6 +30,7 @@ import type { KeyValueStore } from '../core/store';
 export interface HostApi {
   projectInfo(): Promise<Omit<CompositionList, 'items'>>;
   compositions(): Promise<CompositionList>;
+  projectFiles(): Promise<ProjectFile[]>;
   openComposition(id: number): Promise<boolean>;
   selectLayer(compName: string, layer: number | string): Promise<boolean>;
   installedFonts(names: string[]): Promise<InstalledFonts>;
@@ -63,6 +65,7 @@ export interface ConnectionApi {
 }
 
 export interface BlitframeService {
+  attachmentExtensions(signal?: AbortSignal): Promise<string[]>;
   listFonts(q: string, after: string | null, signal?: AbortSignal): Promise<Page<LibraryFace>>;
   listProjects(query: { q?: string; exact?: boolean; limit?: number; before?: string | null }, signal?: AbortSignal): Promise<Page<Project>>;
   createProject(name: string): Promise<Project>;
@@ -108,6 +111,7 @@ export interface BlitframeService {
 }
 
 export interface FileService {
+  mediaUrl(path: string): Promise<string | null>;
   exists(path: string): boolean;
   join(...parts: string[]): string;
   dirname(path: string): string;

@@ -14,14 +14,25 @@ export interface CompositionInfo {
   nested?: boolean;
 }
 
-export interface CompositionList {
+export interface ProjectFile {
+  name: string;
+  path: string;
+  folder: string;
+  width: number;
+  height: number;
+  duration: number;
+}
+
+export interface ProjectItems<T> {
   documentId?: string;
   itemCount: number;
   project: string | null;
   projectFolder: string | null;
   activeId: number | null;
-  items: CompositionInfo[];
+  items: T[];
 }
+
+export type CompositionList = ProjectItems<CompositionInfo>;
 
 export interface ExportCheck {
   saved: boolean;
