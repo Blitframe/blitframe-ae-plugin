@@ -2430,6 +2430,17 @@ button.ad-name:hover:not(:disabled) {
   overflow-y: auto;
   overflow-x: hidden;
 }
+/* Keep two lines of the import log visible when its actions wrap in a dock. */
+.stack .bf-content .log {
+  min-height: 44px;
+  padding-block: 2px;
+}
+.stack .bf-content .import-status {
+  padding-bottom: 4px;
+}
+.stack .bf-content .import-foot {
+  padding-block: 4px;
+}
 .bf-split {
   grid-area: split;
   position: relative;
