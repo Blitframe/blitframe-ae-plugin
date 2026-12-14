@@ -1,3 +1,4 @@
+import { supportText } from './support';
 import { variationLabel } from './VariationList';
 import { Previews } from './Previews';
 import type { PagePosition } from '../components/ScrollPages';
@@ -73,6 +74,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
   const [checkingAgents, setCheckingAgents] = useState(false);
   const [selected, setSelected] = useState<{ id: string; play: boolean; pinned?: Version } | null>(null);
+  const [transcript, setTranscript] = useState<{ key: string; text: string } | null>(null);
   const [browse, setBrowse] = useState(false);
   const [filter, setFilter] = useState('');
   const [variations, setVariations] = useState<{ key: string; page: Page<Variation> } | null>(null);
@@ -206,12 +208,31 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   useEffect(() => {
     if (!visible || !signedIn) return;
     let gone = false;
-    services
-      .agents()
-      .then((found) => !gone && setAgents(found))
-      .catch(() => !gone && setAgents([]));
+    let checking = false;
+    let last = 0;
+    const refreshClients = () => {
+      if (checking || Date.now() - last < 60000) return;
+      last = Date.now();
+      checking = true;
+      services
+        .agents()
+        .then((found) => {
+          if (!gone) setAgents(found);
+        })
+        .catch(() => {
+          if (!gone) setAgents((old) => old ?? []);
+        })
+        .finally(() => {
+          checking = false;
+        });
+    };
+    refreshClients();
+    window.addEventListener('focus', refreshClients);
+    const timer = setInterval(refreshClients, 300000);
     return () => {
       gone = true;
+      window.removeEventListener('focus', refreshClients);
+      clearInterval(timer);
     };
   }, [visible, signedIn, services]);
 
@@ -853,6 +874,15 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
                 onRename={currentUpload ? null : () => setEditingName(true)}
                 onDuplicate={newest ? () => void duplicate(ad.name, newest.id) : null}
                 onDelete={currentUpload ? null : () => setDeleting({ ad, busy: false, error: null })}
+                onExportChat={
+                  chats.list(chatKey).length
+                    ? () =>
+                        setTranscript({
+                          key: chatKey,
+                          text: supportText(chats.get(chatKey + '/' + chats.currentId(chatKey)), ad.name, services.supportEnvironment),
+                        })
+                    : null
+                }
                 onAll={goHome}
               />
             )}
@@ -1053,7 +1083,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
                 disabled={(!shownVersions && !currentUpload) || !!(uploadFor(ad.projectId) && !currentUpload)}
                 linked={linked}
                 hereNumber={hereNumber}
-                before={() => blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((page) => page.items[0]?.number ?? 0)}
+                before={() => blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((page) => page.items[0])}
                 onFirstMessage={(text) => ad.name === UNTITLED && void rename(nameFrom(text), ad)}
                 onOpenVersion={(id, replace, target) => {
                   const v = shownVersions?.find((x) => x.id === id);
@@ -1073,6 +1103,48 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       </div>
       {dialog}
       {deleteDialog}
+      {transcript && transcript.key === chatKey && (
+        <div
+          className="dialog-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.stopPropagation();
+              setTranscript(null);
+            }
+          }}
+        >
+          <div className="dialog chat-export" role="dialog" aria-modal="true" aria-label="Export chat for support">
+            <div className="dialog-head">
+              <h2>Export chat for support</h2>
+            </div>
+            <p>Review the text and remove anything private. This saves a local file. Nothing is sent.</p>
+            <textarea
+              autoFocus
+              aria-label="Chat transcript"
+              value={transcript.text}
+              onChange={(e) => setTranscript({ ...transcript, text: e.target.value })}
+            />
+            <div className="dialog-foot">
+              <button onClick={() => setTranscript(null)}>Cancel</button>
+              <button
+                className="primary"
+                onClick={() => {
+                  try {
+                    if (services.saveTranscript(transcript.text)) {
+                      setTranscript(null);
+                      notify('Chat saved.');
+                    }
+                  } catch {
+                    notify('Could not save the chat. Choose another location.', { error: true });
+                  }
+                }}
+              >
+                Save file
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {discarding && currentUpload?.ad === discarding && currentUpload.status.cancel && (
         <div className="dialog-backdrop" onKeyDown={(e) => e.key === 'Escape' && setDiscarding(null)}>
           <div className="dialog" role="alertdialog" aria-modal="true" aria-label="Discard unsent messages?">

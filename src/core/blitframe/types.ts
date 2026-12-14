@@ -40,6 +40,7 @@ export interface VariationBatch {
 }
 
 export interface Version {
+  files?: { path: string; sha256: string }[] | null;
   id: string;
   projectId: string;
   parentVersionId: string | null;

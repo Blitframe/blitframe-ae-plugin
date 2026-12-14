@@ -827,33 +827,31 @@ test('a chat keeps working after its ad is left, and says on its card and the ot
   await expect(page.locator('[data-chat-version="14"]')).toBeVisible();
 });
 
-test('a message sent while the agent works waits its turn, then goes', async ({ page }) => {
+test('a message sent while the agent works updates the turn immediately', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&turnMs=1500', { width: 1100, height: 700 });
   await page.locator('[data-chat-input]').fill('First');
   await page.locator('[data-chat-input]').press('Enter');
   await expect(page.locator('[data-chat-stop]')).toBeVisible();
   await page.locator('[data-chat-input]').fill('Second');
   await page.locator('[data-chat-input]').press('Enter');
-  await expect(page.locator('[data-chat-queued]')).toHaveText(/Second/);
   await expect(page.locator('[data-chat-queued]')).toHaveCount(0, { timeout: 10_000 });
   await expect(page.locator('[data-chat-msg="user"]')).toHaveText(['First', 'Second']);
 });
 
-test('Send now hands Claude the waiting message while it works', async ({ page }) => {
+test('a correction reaches Claude during the current turn', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000', { width: 1100, height: 700 });
   await page.locator('[data-chat-input]').fill('First');
   await page.locator('[data-chat-input]').press('Enter');
   await expect(page.locator('[data-chat-steps]')).toBeVisible();
   await page.locator('[data-chat-input]').fill('Make it blue instead');
   await page.locator('[data-chat-input]').press('Enter');
-  await page.locator('[data-chat-send-now]').click();
   await expect(page.locator('[data-chat-queued]')).toHaveCount(0);
   await expect(page.locator('[data-chat-msg="user"]')).toHaveText(['First', 'Make it blue instead']);
   await expect(page.locator('[data-chat-msg="agent"]')).toContainText('Noted: Make it blue instead');
   await expect(page.locator('[data-chat-stop]')).toBeVisible();
 });
 
-test('Send now on ChatGPT stops its turn and sends the waiting message next', async ({ page }) => {
+test('a correction stops ChatGPT and resumes with the new message', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000', { width: 1100, height: 700 });
   await page.locator('[data-chat-agent]').click();
   await page.locator('[data-pick-agent="codex"]').click();
@@ -863,7 +861,6 @@ test('Send now on ChatGPT stops its turn and sends the waiting message next', as
   await expect(page.locator('[data-chat-steps]')).toBeVisible();
   await page.locator('[data-chat-input]').fill('Make it blue instead');
   await page.locator('[data-chat-input]').press('Enter');
-  await page.locator('[data-chat-send-now]').click();
   await expect(page.locator('[data-chat-queued]')).toHaveCount(0);
   await expect(page.locator('[data-chat-msg="user"]')).toHaveText(['First', 'Make it blue instead']);
   await expect(page.locator('[data-chat-stop]')).toBeVisible();
@@ -925,14 +922,14 @@ test('the render action fits the short docked preview when a version has no vide
   }
 });
 
-test('a small dock keeps the message tools reachable with queued prompts, attachments and long text', async ({ page }) => {
+test('a small dock keeps the message tools reachable with corrections, attachments and long text', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000', { width: 236, height: 320 });
   const input = page.locator('[data-chat-input]');
   for (const text of ['Make it winter', 'Use more snow', 'Cooler colours']) {
     await input.fill(text);
     await input.press('Enter');
   }
-  await expect(page.locator('[data-chat-queued]')).toHaveCount(2);
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(3);
   await page.locator('[data-chat-add]').click();
   await page.locator('[data-chat-add-computer]').click();
   await input.fill('Long description of this composition. '.repeat(60));
@@ -1027,10 +1024,10 @@ test('one menu chooses the agent, model and effort, and the chip names the agent
   await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready&ad=1');
   await page.locator('[data-chat-agent]').click();
   await page.locator('[data-pick-agent="claude"]').click();
-  await page.locator('[data-pick-model="opus"]').click();
+  await page.locator('[data-pick-model="claude-opus-5-5"]').click();
   await page.locator('[data-pick-effort="high"]').click();
   await expect(page.locator('[data-pick-effort="high"]')).toHaveAttribute('aria-checked', 'true');
-  await expect(page.locator('[data-chat-agent]')).toHaveText('Claude · Opus');
+  await expect(page.locator('[data-chat-agent]')).toHaveText('Claude · Opus 5.5');
 });
 
 test("the agent's error shows in the chat", async ({ page }) => {
@@ -1121,7 +1118,7 @@ test('the panel claims no keyboard shortcuts of its own', async ({ page }) => {
 test("the composition's name switches to another ad in two clicks, and still renames", async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready&ad=1', { width: 1100, height: 700 });
   await page.locator('[data-ad-name]').click();
-  await expect(page.locator('[data-ad-switch]')).toHaveText(['Spring launch', 'Brand sting', 'Empty draft']);
+  await expect(page.locator('[data-ad-switch][aria-pressed=false]')).toHaveText(['Spring launch', 'Brand sting', 'Empty draft']);
   await page.locator('[data-ad-switch="p-2"]').click();
   await expect(page.locator('[data-ad-name]')).toHaveText('Spring launch');
   await expect(page.locator('[data-ad-menu]')).toHaveCount(0);
@@ -1302,8 +1299,12 @@ test('large project searches reach unloaded pages and discard earlier cards', as
   await cards.click();
   await page.locator('[data-ad-name]').click();
   await page.getByLabel('Search compositions').fill('Library');
-  await page.getByRole('button', { name: 'Next matching compositions' }).click();
-  await expect(page.locator('[data-ad-switch="big-9"]')).toBeVisible();
+  const list = page.locator('[data-ad-menu] .page-scroll');
+  await expect(list.locator('[data-ad-switch="big-9"]')).toBeAttached();
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(list.locator('[data-ad-switch="big-40"]')).toBeAttached();
   await page.getByLabel('Search compositions').fill('Library 1999');
   await expect(page.locator('[data-ad-switch]')).toHaveCount(1);
   await expect(page.locator('[data-ad-switch]')).toContainText('Library 1999');
@@ -1469,4 +1470,77 @@ test('large local composition picker filters all pages without accidentally send
   await dialog.locator('[data-upload-comp="70"]').click();
   await expect(dialog.locator('[data-upload-send]')).toBeEnabled();
   await expect(dialog.locator('[data-version-name]')).toHaveValue(/v60$/);
+});
+test('first use requires a specific model and keeps a draft until one is chosen', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&firstModel=1', { width: 360, height: 580 });
+  const input = page.locator('[data-chat-input]');
+  await input.fill('Keep this request');
+  await expect(page.locator('[data-chat-send]')).toBeDisabled();
+  await input.press('Enter');
+  await expect(page.locator('[data-pick-model]')).toHaveText(['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5']);
+  await expect(input).toHaveValue('Keep this request');
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
+  await page.locator('[data-pick-model="claude-fable-5-2"]').click();
+  await expect(page.locator('[data-chat-send]')).toBeEnabled();
+  await expect(page.locator('[data-pick-effort=default]')).toHaveCount(0);
+  await page.locator('[data-pick-agent=codex]').click();
+  await expect(page.locator('[data-chat-send]')).toBeDisabled();
+  await page.locator('[data-pick-model="gpt-6.3-astra"]').click();
+  await expect(page.locator('[data-chat-agent]')).toHaveText('ChatGPT · GPT-6.3 Astra');
+});
+test('model discovery failure stays retryable and cannot send with a default', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&noModels=1');
+  await page.locator('[data-chat-input]').fill('Test');
+  await page.locator('[data-chat-agent]').click();
+  await page.locator('[data-retry-models]').click();
+  await expect(page.locator('[data-retry-models]')).toBeVisible();
+  await expect(page.locator('[data-chat-send]')).toBeDisabled();
+});
+test('review and save a redacted support transcript from the composition menu', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1', { width: 360, height: 580 });
+  await page.locator('[data-chat-input]').fill('Make it blue https://test/file?secret=sensitive');
+  await page.locator('[data-chat-send]').click();
+  await expect(page.locator('[data-chat-msg="agent"]').first()).toBeVisible();
+  await page.locator('[data-ad-name]').click();
+  await page.locator('[data-export-chat]').click();
+  const preview = page.getByRole('textbox', { name: 'Chat transcript' });
+  await expect(preview).toHaveValue(/Requested claude-opus-5-5/);
+  await expect(preview).not.toHaveValue(/sensitive/);
+  await preview.fill('Reviewed');
+  await page.getByRole('button', { name: 'Save file' }).click();
+  await expect(preview).toHaveCount(0);
+});
+test('the switcher scrolls past recent compositions without search or page controls', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&large=1&ad=1', { width: 360, height: 580 });
+  await page.locator('[data-ad-name]').click();
+  const menu = page.locator('[data-ad-menu]');
+  const box = menu.locator('.page-scroll');
+  await expect(menu.locator('[aria-pressed=true]')).toHaveCount(1);
+  const search = menu.getByRole('searchbox');
+  const y = (await search.boundingBox())?.y;
+  for (const n of [40, 70, 100, 130]) {
+    await box.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect(menu.locator('[data-ad-switch="big-' + n + '"]')).toBeAttached();
+  }
+  expect((await search.boundingBox())?.y).toBe(y);
+  await expect(menu.locator('.pager')).toHaveCount(0);
+  await search.fill('Library 1999');
+  await expect(menu.locator('[data-ad-switch]')).toHaveCount(1);
+  await menu.locator('[data-ad-switch="big-1999"]').click();
+  await expect(page.locator('[data-ad-name]')).toHaveText('Library 1999');
+});
+test('a failed model request restores the prompt and reuploads the attachment for review', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&chat=fails');
+  await page.locator('[data-chat-add]').click();
+  await page.locator('[data-chat-add-computer]').click();
+  await page.locator('[data-chat-input]').fill('Use my logo');
+  await page.locator('[data-chat-send]').click();
+  await expect(page.locator('[data-chat-msg="error"]')).toHaveCount(1);
+  await page.locator('[data-chat-retry]').click();
+  await expect(page.locator('[data-chat-input]')).toHaveValue('Use my logo');
+  await expect(page.locator('[data-chat-file]')).toHaveText('logo.png');
+  await expect(page.locator('[data-chat-send]')).toBeEnabled();
+  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(1);
 });

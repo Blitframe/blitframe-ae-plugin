@@ -3,7 +3,7 @@ import type { ConnectionState } from '../core/auth/session';
 import type { Identity } from '../core/auth/oidc';
 import type { ExportProgress, ExportResult, FontsQuestion } from '../core/exporter/session';
 import type { Finding } from '../core/findings';
-import { claudeModels } from '../core/agent/run';
+import { claudeCatalog, codexCatalog } from '../core/agent/models';
 import { History } from '../core/history';
 import type { Project, Render, VariationBatch, Version } from '../core/blitframe/types';
 import { ApiError } from '../core/blitframe/api';
@@ -269,6 +269,10 @@ export function createMockServices(params: URLSearchParams): Services {
       : { ...p },
   );
   const store = memoryStore({
+    'agent.choice': {
+      agent: null,
+      picks: params.has('firstModel') ? {} : { claude: { model: 'opus', effort: '' }, codex: { model: 'gpt-astra', effort: '' } },
+    },
     'fontDefault.w-1': params.has('defaultFont') ? { slug: params.get('defaultFont'), label: 'Previously saved face' } : null,
     tab: params.get('tab') ?? ({ import: 'import', recent: 'import' } as Record<string, string>)[state] ?? 'export',
     dest: {
@@ -477,6 +481,11 @@ export function createMockServices(params: URLSearchParams): Services {
 
   const services: Services = {
     kind: 'mock',
+    supportEnvironment: 'Blitframe dev · After Effects 26 · Windows',
+    saveTranscript(text) {
+      store.set('mock.transcript', text);
+      return true;
+    },
     version: '1.0.0',
     development: true,
     host: {
@@ -985,7 +994,17 @@ export function createMockServices(params: URLSearchParams): Services {
       ];
     },
     agentModels: async (agent) =>
-      agent.id === 'claude' ? claudeModels() : [{ id: '', name: 'Default', note: 'your Codex setting', efforts: ['low', 'medium', 'high', 'xhigh'] }],
+      params.has('noModels')
+        ? []
+        : agent.id === 'claude'
+          ? claudeCatalog(
+              ['opus-5-5', 'fable-5-2', 'sonnet-5-5', 'haiku-5-5', 'opus-4-6'].map((id) => ({
+                value: 'claude-' + id,
+                displayName: id,
+                supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+              })),
+            )
+          : codexCatalog([{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }]),
     // A chat turn through Blitframe's MCP tools: read the version, make a new one, answer.
     runAgent: (request, report) => {
       let cancelled = false;

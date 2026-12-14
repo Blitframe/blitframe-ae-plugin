@@ -1,14 +1,11 @@
 import { useState } from 'react';
 import type { Project } from '../../core/blitframe/types';
-import { Pager, useCursorPage } from '../components/Paging';
+import { ScrollPages } from '../components/ScrollPages';
 import { useMenu } from '../hooks';
 import { Icon } from '../components/Icon';
 import { useServices } from '../services';
 import type { AdRef } from './chats';
 
-const RECENT = 8;
-
-// The ad's name opens a menu of the workspace's latest ads, so moving to another one skips the grid.
 export function AdMenu({
   ad,
   stateOf,
@@ -17,6 +14,7 @@ export function AdMenu({
   onDuplicate,
   onDelete,
   onAll,
+  onExportChat,
 }: {
   ad: AdRef;
   stateOf: (projectId: string) => string | null;
@@ -25,18 +23,12 @@ export function AdMenu({
   onDuplicate: (() => void) | null;
   onDelete: (() => void) | null;
   onAll: () => void;
+  onExportChat: (() => void) | null;
 }) {
   const { blitframe } = useServices();
   const [open, setOpen, root] = useMenu<HTMLDivElement>();
   const [query, setQuery] = useState('');
   const q = query.trim();
-  const {
-    page,
-    controls,
-    error: failed,
-  } = useCursorPage(open ? q : null, (before, signal) => blitframe.listProjects({ q, before, limit: q ? RECENT : RECENT + 1 }, signal), q ? 180 : 0);
-  const recent = page?.items;
-  const others = (recent ?? []).filter((p) => p.id !== ad.projectId).slice(0, RECENT);
   const close = (then: () => void) => () => {
     setOpen(false);
     then();
@@ -78,23 +70,45 @@ export function AdMenu({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          {recent && !others.length && q && <span className="menu-note">No other matches</span>}
-          {!recent && !failed && <span className="menu-note faint">Loading compositions…</span>}
-          {failed && !recent && <span className="menu-note faint">{failed}</span>}
-          {others.map((p) => {
-            const state = stateOf(p.id);
-            return (
-              <button key={p.id} role="menuitem" title={p.name} onClick={close(() => onPick(p))} data-ad-switch={p.id}>
-                <span className="ellipsis">{p.name}</span>
-                {state && <span className="version">{state}</span>}
-              </button>
-            );
-          })}
-          {q && <Pager controls={controls} label="matching compositions" />}
-          {recent && <hr />}
+          <ScrollPages<Project>
+            key={q}
+            label="compositions"
+            query={q}
+            height={null}
+            load={(before, signal) => blitframe.listProjects({ q, before, limit: 30 }, signal)}
+          >
+            {(items) =>
+              items.map((p) => {
+                const active = p.id === ad.projectId;
+                const state = stateOf(p.id);
+                return (
+                  <li key={p.id}>
+                    <button
+                      role="menuitem"
+                      title={p.name}
+                      aria-pressed={active}
+                      onClick={close(() => {
+                        if (!active) onPick(p);
+                      })}
+                      data-ad-switch={p.id}
+                    >
+                      <span className="ellipsis">{p.name}</span>
+                      {active ? <Icon name="ok" /> : state && <span className="version">{state}</span>}
+                    </button>
+                  </li>
+                );
+              })
+            }
+          </ScrollPages>
+          <hr />
           <button role="menuitem" onClick={close(onAll)} data-ad-all>
             All Compositions
           </button>
+          {onExportChat && (
+            <button role="menuitem" onClick={close(onExportChat)} data-export-chat>
+              Export chat for support…
+            </button>
+          )}
           {onDelete && (
             <>
               <hr />

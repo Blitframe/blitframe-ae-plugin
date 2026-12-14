@@ -271,14 +271,14 @@ const SCREENS: Screen[] = [
     },
   },
   {
-    name: 'blitframe-chat-queue',
+    name: 'blitframe-chat-correction',
     state: 'blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000',
     reach: async (page) => {
       await page.locator('[data-chat-input]').fill('Make it winter');
       await page.locator('[data-chat-send]').click();
       await page.locator('[data-chat-input]').fill('And make the logo bigger');
       await page.locator('[data-chat-send]').click();
-      await page.locator('[data-chat-queue]').waitFor();
+      await page.locator('[data-chat-msg="user"]').nth(1).waitFor();
     },
   },
   { name: 'blitframe-chat-picker', state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1', reach: go('[data-chat-agent]') },
@@ -524,6 +524,8 @@ function inspect(): Problem[] {
 
   for (const el of all.filter((e) => e.tagName === 'BUTTON')) {
     const b = el as HTMLElement;
+    if (b.matches('[data-pick-agent]') && b.scrollWidth > b.clientWidth + 1)
+      problems.push({ kind: 'plan text overflows agent button', what: describe(el) });
     if (b.scrollHeight > b.clientHeight + 2 && getComputedStyle(b).height !== 'auto')
       problems.push({ kind: 'button text wraps out', what: describe(el) });
   }

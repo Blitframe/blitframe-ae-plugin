@@ -144,6 +144,13 @@ export class BlitframeApi {
     return this.json('GET', '/versions/' + versionId, undefined, { signal });
   }
 
+  async compositionUrl(versionId: string, signal?: AbortSignal): Promise<string> {
+    const response = await this.send('GET', '/versions/' + versionId + '/files/data.json', undefined, { signal });
+    const url = header(response, 'location');
+    if (!url || response.status < 300 || response.status >= 400) throw new Error('Composition download unavailable.');
+    return url;
+  }
+
   async importPackage(
     projectId: string,
     request: { zipUploadId: string; expectedHeadVersionId: string | null; fontLicenseAccepted: boolean; variation: string },

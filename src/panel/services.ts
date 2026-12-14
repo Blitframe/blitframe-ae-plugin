@@ -152,6 +152,8 @@ export interface Services {
   openFolder(path: string): void;
   openUrl(url: string): void;
   copyText(text: string): void;
+  supportEnvironment: string;
+  saveTranscript(text: string): boolean;
   theme(): { background: string; light: boolean };
   onThemeChange(fn: () => void): void;
   siteUrl: string;

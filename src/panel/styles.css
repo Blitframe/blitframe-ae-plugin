@@ -2143,6 +2143,32 @@ button.ad-name:hover:not(:disabled) {
   width: 240px;
   max-width: calc(100% - 16px);
 }
+.ad-head .ad-menu .menu {
+  max-height: max(140px, min(490px, calc(100vh - 132px)));
+  overflow-y: auto;
+}
+.ad-menu .menu > button,
+.ad-menu .menu > hr {
+  flex: none;
+}
+.ad-head .ad-menu .page-scroll {
+  flex: 1 1 auto;
+  min-height: 60px;
+}
+.ad-menu .page-scroll .timeline {
+  list-style: none;
+  padding: 0;
+}
+.ad-menu .page-scroll button {
+  width: 100%;
+}
+.ad-menu .page-scroll button[aria-pressed='true'] {
+  color: var(--mark);
+  background: var(--picked);
+}
+.ad-menu .page-scroll .version {
+  flex: none;
+}
 .menu-note {
   padding: 6px 12px;
 }
@@ -3967,33 +3993,6 @@ button.files-back {
   max-width: 200px;
   gap: 4px;
 }
-.chat-queue {
-  min-height: 34px;
-  max-height: 30%;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-bottom: 6px;
-}
-.chat-queued {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  padding: 2px 2px 2px 8px;
-  border: 1px dashed var(--line);
-  border-radius: 8px;
-  color: var(--muted);
-}
-.chat-queued > .quiet {
-  flex: 1 1 auto;
-  min-width: 0;
-  justify-content: flex-start;
-  padding: 0;
-  text-align: left;
-}
 .chat-step.running .muted {
   font-variant-numeric: tabular-nums;
 }
@@ -4140,11 +4139,12 @@ button.files-back {
   font-size: 12px;
 }
 .picker-agents {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .menu .picker-agents button {
+  flex: 1;
   height: auto;
   flex-direction: column;
   align-items: flex-start;
@@ -4406,4 +4406,19 @@ button.files-back {
   min-width: 0;
   padding: 0;
   justify-content: center;
+}
+.chat-export textarea {
+  display: block;
+  width: 100%;
+  height: 42vh;
+  min-height: 64px;
+  resize: vertical;
+  padding: 10px;
+  font: inherit;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.chat-export p {
+  margin: 0 0 10px;
 }

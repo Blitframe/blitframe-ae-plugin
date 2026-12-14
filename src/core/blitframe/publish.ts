@@ -98,7 +98,13 @@ export async function checkComposition(
 }
 
 export async function publish(
-  deps: { node: Pick<NodeApis, 'fs' | 'path' | 'os' | 'crypto'>; zip: Pick<ZipModules, 'yazl'>; http: HttpClient; api: BlitframeApi },
+  deps: {
+    remember?: (file: string) => Promise<void>;
+    node: Pick<NodeApis, 'fs' | 'path' | 'os' | 'crypto'>;
+    zip: Pick<ZipModules, 'yazl'>;
+    http: HttpClient;
+    api: BlitframeApi;
+  },
   jsonPath: string,
   target: PublishTarget,
   options: {
@@ -144,6 +150,8 @@ export async function publish(
     });
     if (upload.status === 'failed') throw new ApiError(422, upload.error?.code ?? 'upload_failed', upload.error?.message ?? 'The upload failed.');
 
+    const packaged = files.find((f) => f.rel === 'data.json');
+    if (packaged && deps.remember) await deps.remember(packaged.full);
     const key = node.crypto.randomBytes(16).toString('hex');
     let started: ZipImport | undefined;
     const submit = async (signal?: AbortSignal): Promise<Published> => {

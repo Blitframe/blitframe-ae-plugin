@@ -2,12 +2,7 @@ import type { ChildProcess } from 'child_process';
 import type { NodeApis } from '../node';
 import { agentEnv, type AgentId } from './detect';
 
-export interface AgentModel {
-  id: string;
-  name: string;
-  note: string;
-  efforts: string[];
-}
+export type { AgentModel } from './models';
 
 export interface RunRequest {
   command: string;
@@ -19,9 +14,12 @@ export interface RunRequest {
   effort: string;
   folder: string;
   mcpUrl: string;
+  base?: { id: string; projectId: string };
 }
 
 export type AgentEvent =
+  | { kind: 'model'; id: string }
+  | { kind: 'workingCopy'; source: 'cache' | 'download' | 'unavailable'; ms: number }
   | { kind: 'session'; id: string }
   | { kind: 'text'; text: string }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
@@ -35,55 +33,10 @@ export interface RunHandle {
   steer?(text: string): boolean;
 }
 
-const CLAUDE_MODELS: AgentModel[] = [
-  { id: '', name: 'Default', note: 'your Claude Code setting', efforts: [] },
-  { id: 'fable', name: 'Fable', note: 'most capable', efforts: [] },
-  { id: 'opus', name: 'Opus', note: 'very capable', efforts: [] },
-  { id: 'sonnet', name: 'Sonnet', note: 'balanced', efforts: [] },
-  { id: 'haiku', name: 'Haiku', note: 'fastest', efforts: [] },
-];
-const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-
-// The agent works through Blitframe's MCP server as the person signed in to the panel, by way of the panel's relay.
 const SERVER = 'blitframe';
 
-export function claudeModels(): AgentModel[] {
-  return CLAUDE_MODELS.map((m) => ({ ...m, efforts: CLAUDE_EFFORTS }));
-}
-
-// Codex lists the models the signed-in account may use; the panel shows the ones Codex itself lists.
-export function codexModels(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, command: string): Promise<AgentModel[]> {
-  return new Promise((resolve) => {
-    const options = { timeout: 15000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: agentEnv(node) };
-    node.childProcess.execFile(command, ['debug', 'models'], options, (err, stdout) => {
-      const fallback: AgentModel[] = [{ id: '', name: 'Default', note: 'your Codex setting', efforts: ['low', 'medium', 'high', 'xhigh'] }];
-      if (err) return resolve(fallback);
-      try {
-        const parsed = JSON.parse(String(stdout));
-        const list = (parsed.models ?? parsed) as {
-          slug: string;
-          display_name: string;
-          description?: string;
-          visibility?: string;
-          supported_reasoning_levels?: { effort: string }[];
-        }[];
-        const shown = list
-          .filter((m) => m.visibility === 'list')
-          .map((m) => ({
-            id: m.slug,
-            name: m.display_name,
-            note: m.description ?? '',
-            efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort),
-          }));
-        resolve([{ ...fallback[0], efforts: shown[0]?.efforts ?? fallback[0].efforts }, ...shown]);
-      } catch {
-        resolve(fallback);
-      }
-    });
-  });
-}
-
 export function agentArgs(r: RunRequest): string[] {
+  if (!r.model.trim() || /^(default|auto|opus|fable|haiku|sonnet)$/i.test(r.model)) throw new Error('Choose a model before sending.');
   if (r.agent === 'claude') {
     return [
       '-p',
@@ -99,7 +52,8 @@ export function agentArgs(r: RunRequest): string[] {
       'bypassPermissions',
       '--append-system-prompt',
       r.instructions,
-      ...(r.model ? ['--model', r.model] : []),
+      '--model',
+      r.model,
       ...(r.effort ? ['--effort', r.effort] : []),
       ...(r.session ? ['--resume', r.session] : []),
     ];
@@ -112,7 +66,8 @@ export function agentArgs(r: RunRequest): string[] {
     `mcp_servers.${SERVER}.url="${r.mcpUrl}"`,
     '-c',
     `mcp_servers.${SERVER}.default_tools_approval_mode="approve"`,
-    ...(r.model ? ['-m', r.model] : []),
+    '-m',
+    r.model,
     ...(r.effort ? ['-c', `model_reasoning_effort="${r.effort}"`] : []),
   ];
   const sandbox = ['--dangerously-bypass-approvals-and-sandbox', '-C', r.folder];
@@ -142,9 +97,15 @@ export function parseLine(agent: AgentId, line: string): AgentEvent[] {
   const out: AgentEvent[] = [];
   if (agent === 'claude') {
     if (m.type === 'system' && m.subtype === 'init' && m.session_id) out.push({ kind: 'session', id: m.session_id });
+    if (m.type === 'system' && m.subtype === 'init' && m.model) out.push({ kind: 'model', id: m.model });
+    if (m.type === 'assistant' && !m.parent_tool_use_id && m.message?.model && !m.message.model.startsWith('<'))
+      out.push({ kind: 'model', id: m.message.model });
     if (m.type === 'assistant')
       for (const c of m.message?.content ?? []) {
-        if (c.type === 'text' && c.text) out.push({ kind: 'text', text: c.text });
+        if (c.type === 'text' && c.text) {
+          if (m.error || /issue with the selected model|run --model to pick/i.test(c.text)) out.push({ kind: 'error', message: c.text });
+          else out.push({ kind: 'text', text: c.text });
+        }
         if (c.type === 'tool_use' && c.name !== 'ToolSearch') out.push({ kind: 'tool', id: c.id, name: shortName(c.name), input: c.input ?? {} });
       }
     if (m.type === 'user')
@@ -153,6 +114,7 @@ export function parseLine(agent: AgentId, line: string): AgentEvent[] {
     if (m.type === 'result' && m.is_error) out.push({ kind: 'error', message: String(m.result ?? m.subtype ?? 'The agent stopped.') });
     return out;
   }
+  if (m.type === 'turn.started' && typeof m.model === 'string') out.push({ kind: 'model', id: m.model });
   if (m.type === 'thread.started') out.push({ kind: 'session', id: m.thread_id });
   const item = m.item;
   if (item?.type === 'agent_message' && m.type === 'item.completed') out.push({ kind: 'text', text: item.text });
@@ -227,6 +189,12 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
     if (e.kind === 'error') {
       if (failed) return;
       failed = true;
+      if (
+        /selected model|model.{0,100}(?:not supported|not available|unavailable|not found|does not exist|do not have access)|model_not_found/i.test(
+          e.message,
+        )
+      )
+        e = { kind: 'error', message: 'This model is unavailable. Check your account access or update the app, then choose another model to retry.' };
     }
     onEvent(e);
   };

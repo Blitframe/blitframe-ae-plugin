@@ -220,6 +220,28 @@ describe('history', () => {
     expect(history.link(history.observeProject(saved), 7, 'w1')).toBeNull();
   });
 
+  it('carries links across Save As in the same live document and keeps the original independent', () => {
+    const store = memoryStore();
+    const original = { ...project, documentId: 'doc' };
+    const copy = { ...original, project: 'New #2.aep', projectFolder: 'D:/Other' };
+    const link = { projectId: 'p1', projectName: 'Sales', variation: 'winter', versionId: 'v3', workspaceId: 'w1', folderId: 15 };
+    const previous = new History(store);
+    previous.setLink(original, 7, link);
+    previous.setLink(copy, 8, { ...link, projectId: 'stale' });
+    const history = new History(store);
+    history.observeProject(original);
+    history.observeProject(copy);
+    expect(new History(store).link(copy, 7, 'w1')).toMatchObject(link);
+    expect(history.link(copy, 8, 'w1')).toBeNull();
+    expect(history.link(copy, 7, 'w2')).toBeNull();
+    history.setLink(copy, 7, null);
+    expect(history.link(history.observeProject(copy), 7, 'w1')).toBeNull();
+    expect(history.link(original, 7, 'w1')).toMatchObject(link);
+    history.observeProject(original);
+    const different = { ...copy, documentId: 'another' };
+    expect(history.link(history.observeProject(different), 7, 'w1')).toBeNull();
+  });
+
   it('keeps an unsaved project only for the session', () => {
     const store = memoryStore();
     const unsaved = { project: null, projectFolder: null };

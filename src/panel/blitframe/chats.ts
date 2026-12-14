@@ -1,5 +1,5 @@
 import { TurnResults, mergeBatch, type Results } from './turnResults';
-import type { VariationBatch } from '../../core/blitframe/types';
+import type { VariationBatch, Version } from '../../core/blitframe/types';
 import { useSyncExternalStore } from 'react';
 import type { AgentId } from '../../core/agent/detect';
 import type { AgentEvent, RunHandle } from '../../core/agent/run';
@@ -26,12 +26,23 @@ export interface Step {
 }
 
 export type Message =
-  | { role: 'user'; text: string; files?: string[] }
+  | { role: 'user'; text: string; files?: string[]; turn?: TurnInfo }
   | { role: 'agent'; text: string }
   | { role: 'steps'; steps: Step[] }
   | { role: 'error'; text: string }
   | Results
   | { role: 'version'; version: MadeVersion };
+
+export interface TurnInfo {
+  agent: AgentId;
+  model: string;
+  actual?: string;
+  workingCopy?: string;
+  variation: string;
+  before?: number;
+  at: number;
+  ms?: number;
+}
 
 export interface Chat {
   messages: Message[];
@@ -60,7 +71,7 @@ interface Draft {
   waiting: (Queued & { chatId: string; files: Attached[] })[];
 }
 
-// A message written while the agent works, sent when the turn ends or sooner on request.
+// Messages held during upload or while a previous process is shutting down.
 export interface Queued {
   id: string;
   shown: Shown;
@@ -90,9 +101,9 @@ export class Chats {
   private cache = new Map<string, Chat>();
   private drafts = new Map<string, Draft>();
   private gone = new Set<string>();
-  private runs = new Map<string, { handle: RunHandle; ad: AdRef; started: boolean }>();
+  private runs = new Map<string, { handle: RunHandle; ad: AdRef; request: TurnRequest; launching: boolean; resumed: boolean; stopping: boolean }>();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
-  private queues = new Map<string, { item: Queued; ad: AdRef; before: () => Promise<number>; instructions: () => string }[]>();
+  private queues = new Map<string, { item: Queued; ad: AdRef; before: () => Promise<Version | undefined>; instructions: () => string }[]>();
   private listeners = new Set<() => void>();
   private version = 0;
   private queuedCount = 0;
@@ -175,8 +186,7 @@ export class Chats {
     this.drafts.set(adKey, draft);
     if (!waiting.length) return;
     const key = adKey + '/' + waiting[0].chatId;
-    const before = () =>
-      this.services.blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((p) => p.items[0]?.number ?? 0);
+    const before = () => this.services.blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((p) => p.items[0]);
     this.services.store.set('chat.last.' + adKey, waiting[0].chatId);
     for (const { shown, request } of waiting) this.enqueue(key, ad, { shown, request }, before, () => instructions);
     this.sendNext(key);
@@ -222,39 +232,36 @@ export class Chats {
     this.emit();
   }
 
-  queued(key: string): Queued[] {
-    return (this.queues.get(key) ?? []).map((q) => q.item);
-  }
-
-  enqueue(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<number>, instructions: () => string) {
+  private enqueue(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<Version | undefined>, instructions: () => string) {
     const item = { ...message, id: String(++this.queuedCount) };
     this.queues.set(key, [...(this.queues.get(key) ?? []), { item, ad, before, instructions }]);
     this.emit();
   }
 
-  unqueue(key: string, id: string) {
-    this.queues.set(
-      key,
-      (this.queues.get(key) ?? []).filter((q) => q.item.id !== id),
-    );
-    this.emit();
-  }
-
-  // Claude reads it at its next step; Codex can't take a message mid-turn, so its turn stops and the message goes next. Until the
-  // agent has said anything, stopping it would lose the message it was given, so the new one goes first in line instead.
-  sendNow(key: string, id: string) {
-    const queue = this.queues.get(key) ?? [];
-    const entry = queue.find((q) => q.item.id === id);
+  // A follow-up edits the active request. While preparing the working copy we can still
+  // amend the first prompt directly. After launch, Claude accepts live input. Codex
+  // resumes only after cancellation and reconciliation of any completed save.
+  correct(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<Version | undefined>, instructions: () => string) {
     const run = this.runs.get(key);
-    if (!entry || !run) return;
-    if (run.started && run.ad.variation === entry.ad.variation && run.handle.steer?.(entry.item.request.prompt)) {
-      this.unqueue(key, id);
-      this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'user', ...entry.item.shown }] });
+    if (!run) return;
+    const same = run.ad.variation === ad.variation && run.request.agent === message.request.agent && run.request.model === message.request.model;
+    if (same && !run.stopping && (!run.launching || run.handle.steer?.(message.request.prompt))) {
+      if (!run.launching) run.request.prompt += '\n\nUpdated instructions: ' + message.request.prompt;
+      this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'user', ...message.shown }] });
       return;
     }
-    this.queues.set(key, [entry, ...queue.filter((q) => q !== entry)]);
-    if (run.started) run.handle.cancel();
-    else this.emit();
+    const last = this.queues.get(key)?.at(-1);
+    if (run.stopping && last && last.ad.variation === ad.variation && last.item.request.model === message.request.model) {
+      last.item.request.prompt += '\n\nUpdated instructions: ' + message.request.prompt;
+      last.item.shown = { text: last.item.shown.text + '\n' + message.shown.text, files: [...last.item.shown.files, ...message.shown.files] };
+      return;
+    }
+    if (same && !run.resumed) message.request.prompt = run.request.prompt + '\n\nUpdated instructions: ' + message.request.prompt;
+    this.enqueue(key, ad, message, before, instructions);
+    if (!run.stopping) {
+      run.stopping = true;
+      run.handle.cancel();
+    }
   }
 
   stopAd(projectId: string) {
@@ -274,7 +281,13 @@ export class Chats {
     for (const kind of ['chat.', 'chats.', 'chat.last.']) this.services.store.removeAll(kind + prefix);
   }
 
-  async send(key: string, ad: AdRef, request: TurnRequest, before: () => Promise<number>, shown: Shown = { text: request.prompt, files: [] }) {
+  async send(
+    key: string,
+    ad: AdRef,
+    request: TurnRequest,
+    before: () => Promise<Version | undefined>,
+    shown: Shown = { text: request.prompt, files: [] },
+  ) {
     if (this.runs.has(key) || this.isGone(key)) return;
     const adKey = key.slice(0, key.lastIndexOf('/'));
     const title = shown.text.split('\n')[0].slice(0, 80);
@@ -287,11 +300,23 @@ export class Chats {
         : [{ id, title, at: Date.now() }, ...entries],
     );
     const update = (fn: (c: Chat) => Chat) => this.set(key, fn(this.get(key)));
-    update((c) => ({ ...c, running: true, startedAt: Date.now(), messages: [...c.messages, { role: 'user', ...shown }] }));
+    const turn: TurnInfo = { agent: request.agent, model: request.model, variation: ad.variation, at: Date.now() };
+    update((c) => ({ ...c, running: true, startedAt: turn.at, messages: [...c.messages, { role: 'user', ...shown, turn }] }));
     const pending: AbortController = new AbortController();
-    this.runs.set(key, { handle: { done: Promise.resolve(), cancel: () => pending.abort() }, ad, started: false });
+    const active = {
+      handle: { done: Promise.resolve(), cancel: () => pending.abort() } as RunHandle,
+      ad,
+      request,
+      launching: false,
+      resumed: false,
+      stopping: false,
+    };
+    this.runs.set(key, active);
     this.emit();
-    const start = await before().catch(() => 0);
+    const base = await before().catch(() => undefined);
+    if (base) request.base = { projectId: ad.projectId, id: base.id };
+    const start = base?.number ?? 0;
+    turn.before = start;
     const current = this.services.connection.current;
     if (current.status !== 'signedIn' || !adKey.startsWith(current.identity.workspaceId + '/')) {
       this.queues.delete(key);
@@ -307,14 +332,25 @@ export class Chats {
     let failed = false;
     let resumed = false;
     const onEvent = (e: AgentEvent) => {
-      const run = this.runs.get(key);
-      if (run) run.started = true;
+      if (e.kind === 'workingCopy') {
+        turn.workingCopy = e.source + ' · ' + e.ms + ' ms';
+        return;
+      }
+      if (e.kind === 'model') {
+        turn.actual = e.id;
+        if (e.id !== request.model && !failed) {
+          active.handle.cancel();
+          onEvent({ kind: 'error', message: 'The agent switched to ' + e.id + ' instead of ' + request.model + '. Choose a model and try again.' });
+        }
+        return;
+      }
       if (e.kind === 'session') {
-        resumed = true;
+        active.resumed = resumed = true;
         update((c) => ({ ...c, sessions: { ...c.sessions, [request.agent]: e.id } }));
       }
       if (e.kind === 'text') update((c) => ({ ...c, messages: [...c.messages, { role: 'agent', text: e.text }] }));
       if (e.kind === 'error') {
+        if (failed) return;
         failed = true;
         update((c) => ({ ...c, messages: [...c.messages, { role: 'error', text: e.message }] }));
       }
@@ -357,14 +393,13 @@ export class Chats {
         });
       }
     };
-    // Codex resumes without the initial instructions. The selection can change between turns.
-    const handle = this.services.runAgent(
-      request.agent === 'codex' && request.session ? { ...request, prompt: request.instructions + '\n\n' + request.prompt } : request,
-      onEvent,
-    );
-    this.runs.set(key, { handle, ad, started: this.runs.get(key)?.started ?? false });
+    // A correction can arrive while the version is loading.
+    active.launching = true;
+    const handle = this.services.runAgent(request, onEvent);
+    active.handle = handle;
     this.emit();
     await handle.done.catch(() => undefined);
+    turn.ms = Date.now() - turn.at;
     // A conversation the agent can no longer resume (another folder, or cleaned up) would fail every turn after; the next starts anew.
     if (failed && request.session && !resumed) {
       const c = this.get(key);
@@ -373,7 +408,7 @@ export class Chats {
       this.set(key, { ...c, sessions });
     }
     // An edit whose answer could not be read still made a version; the ad's newest one stands for it.
-    await this.finish(key, ad, results.missing ? null : results.versions, start, results.group());
+    await this.finish(key, ad, results.missing || (active.stopping && !results.versions.length) ? null : results.versions, start, results.group());
   }
 
   private async finish(key: string, ad: AdRef, made: MadeVersion[] | null, before: number, group?: Results) {
