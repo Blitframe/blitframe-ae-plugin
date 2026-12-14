@@ -44,7 +44,7 @@ $.__bodymovin.bm_layerCollectionReport = (function () {
 
     LayerCollection.prototype.asynchronouslyProcessCurrentLayer = function() {
         $.__bodymovin.reportScheduledMethod = this.processCurrentLayer;
-        app.scheduleTask('$.__bodymovin.reportScheduledMethod();', 20, false);
+        app.scheduleTask('$.__bodymovin.reportScheduledMethod();', 1, false);
     }
 
     LayerCollection.prototype.onLayerFailed = function(error) {

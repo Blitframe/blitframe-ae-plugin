@@ -15,8 +15,6 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
     var finishCallback;
     var templateProject;
     var containingCompCopy;
-    var _lastSecond = -1;
-    var _lastMilliseconds = -1;
 
     function checkAudioSource(item) {
 
@@ -234,14 +232,9 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
         var renderFileData = bm_fileManager.createFile(imageName, ['raw','images']);
         var file = renderFileData.file;
         outputModule.file = file;
-        item.render = false;
-        renderQueueHelper.backupRenderQueue();
-        item.render = true;
-        outputModule.file = file;
         
         item.onStatusChanged = function() {
             if (item.status === RQItemStatus.DONE) {
-                updateCurrentSecond();
                 currentExportingAudioIndex += 1;
 
                 if (settingsHelper.shouldEncodeImages()) {
@@ -253,7 +246,7 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
                         assetType: 'audio',
                     });
                 } else {
-                    app.scheduleTask('$.__bodymovin.bm_audioSourceHelper.scheduleNextSave();', 20, false);
+                    app.scheduleTask('$.__bodymovin.bm_audioSourceHelper.saveNextAudio();', 1, false);
                 }
             }
         };
@@ -267,7 +260,7 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
             t: 2,
         });
 
-        app.project.renderQueue.render();
+        renderQueueHelper.render(item, file);
 
     }
 
@@ -278,55 +271,29 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
             currentSavingAsset.u = '';
             currentSavingAsset.e = 1;
             bm_fileManager.removeFile(currentSavingAsset.fileId);
-            app.scheduleTask('$.__bodymovin.bm_audioSourceHelper.scheduleNextSave();', 20, false);
         }
-    }
-
-    function updateCurrentSecond() {
-        var now = new Date();
-        var newSecond = now.getSeconds();
-        _lastSecond = newSecond;
-    }
-
-    function saveAudio() {
-        var currentSourceData = audioSources[currentExportingAudioIndex];
-        ////
-        createContainingComp(currentSourceData);
-        ////
-    }
-
-    function scheduleNextSave() {
-
-        var now = new Date();
-        var newSecond = now.getSeconds();
-        var newMilliSeconds = now.getMilliseconds();
-        if (newSecond !== _lastSecond) {
-            _lastSecond = newSecond;
-            _lastMilliseconds = newMilliSeconds;
-            saveNextAudio();
-        } else {
-            app.scheduleTask('$.__bodymovin.bm_audioSourceHelper.scheduleNextSave();', (1000 - _lastMilliseconds), false);
-        }
+        app.scheduleTask('$.__bodymovin.bm_audioSourceHelper.saveNextAudio();', 1, false);
     }
 
     function saveNextAudio() {
-        try {
-            containingCompCopy.remove();
+        if (containingCompCopy) {
+            try {
+                containingCompCopy.remove();
+            } catch(err) {}
             containingCompCopy = null;
-        } catch(err) {
-
         }
 
-        if (currentExportingAudioIndex === audioSources.length) {
+        if (currentExportingAudioIndex === audioSources.length || $.__bodymovin.bm_compsManager.cancelled) {
             if (templateProject) {
                 try {
                     templateProject.remove();
                 } catch(err) {}
             }
-            renderQueueHelper.restoreRenderQueue();
-            finishCallback();
-        } else {
-            saveAudio();
+            if (!$.__bodymovin.bm_compsManager.cancelled) {
+                finishCallback();
+            }
+        } else if (!renderQueueHelper.deferRender('$.__bodymovin.bm_audioSourceHelper.saveNextAudio();')) {
+            createContainingComp(audioSources[currentExportingAudioIndex]);
         }
     }
 
@@ -355,7 +322,7 @@ $.__bodymovin.bm_audioSourceHelper = (function () {
         save: save,
         isEmpty: isEmpty,
         checkAudioSource: checkAudioSource,
-        scheduleNextSave: scheduleNextSave,
+        saveNextAudio: saveNextAudio,
         assetProcessed: assetProcessed,
     };
     

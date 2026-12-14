@@ -356,7 +356,7 @@ $.__bodymovin.bm_renderManager = (function () {
         totalLayers = pendingLayers.length;
         currentLayer = 0;
         createReport();
-        app.scheduleTask('$.__bodymovin.bm_renderManager.renderNextLayer();', 20, false);
+        app.scheduleTask('$.__bodymovin.bm_renderManager.renderNextLayer();', 1, false);
     }
 
     function onReportFail(error) {
@@ -702,7 +702,8 @@ $.__bodymovin.bm_renderManager = (function () {
     
     function renderLayerComplete() {
         renderHelper.popRenderRange();
-        app.scheduleTask('$.__bodymovin.bm_renderManager.renderNextLayer();', 20, false);
+        // Yield to AE for progress and cancellation without adding 20 ms to every layer.
+        app.scheduleTask('$.__bodymovin.bm_renderManager.renderNextLayer();', 1, false);
     }
     
     function hasExpressions() {

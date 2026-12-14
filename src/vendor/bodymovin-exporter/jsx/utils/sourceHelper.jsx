@@ -17,8 +17,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
     , imageCount = 0, videoCount = 0, modelCount = 0
     , imageNameIndex = 0, fontCount = 0;
     var currentSavingAsset;
-    var _lastSecond = -1;
-    var _lastMilliseconds = -1;
 
     function checkCompSource(item) {
         var arr = compSources;
@@ -288,57 +286,26 @@ $.__bodymovin.bm_sourceHelper = (function () {
         }
     }
 
-    // Adding time offset between renders to prevent AE bug when saving logs with the same name.
-    function scheduleNextSaveStilInSequence() {
-
-        var now = new Date();
-        var newSecond = now.getSeconds();
-        var newMilliSeconds = now.getMilliseconds();
-        var originalAssetsFlag = settingsHelper.shouldCopyOriginalAsset();
-        if (newSecond !== _lastSecond || originalAssetsFlag) {
-            _lastSecond = newSecond;
-            _lastMilliseconds = newMilliSeconds;
-            saveNextStillInSequence();
-        } else {
-            app.scheduleTask('$.__bodymovin.bm_sourceHelper.scheduleNextSaveStilInSequence();', (1000 - _lastMilliseconds), false);
-        }
-    }
-
-    // Adding time offset between renders to prevent AE bug when saving logs with the same name.
-    function scheduleNextSaveImage() {
-
-        var now = new Date();
-        var newSecond = now.getSeconds();
-        var newMilliSeconds = now.getMilliseconds();
-        if (newSecond !== _lastSecond) {
-            _lastSecond = newSecond;
-            _lastMilliseconds = newMilliSeconds;
-            saveNextImage();
-        } else {
-            app.scheduleTask('$.__bodymovin.bm_sourceHelper.scheduleNextSaveImage();', (1000 - _lastMilliseconds), false);
-        }
-    }
-
-    function updateCurrentSecond() {
-        var now = new Date();
-        var newSecond = now.getSeconds();
-        _lastSecond = newSecond;
-    }
-
     function saveNextStillInSequence() {
-
-        if (currentStillIndex === currentSequenceTotalFrames) {
-            currentExportingImageSequenceIndex += 1;
+        if (bm_compsManager.cancelled || currentStillIndex === currentSequenceTotalFrames) {
             if (helperSequenceComp) {
                 helperSequenceComp.remove();
+                helperSequenceComp = null;
             }
-            saveNextImageSequence();
+            if (!bm_compsManager.cancelled) {
+                currentExportingImageSequenceIndex += 1;
+                saveNextImageSequence();
+            }
             return;
         }
 
         var currentSourceData = sequenceSourcesStills[currentExportingImageSequenceIndex];
         var metadata = currentSourceData.metadata;
         var totalFrames = currentSourceData.totalFrames;
+        var originalAssetsFlag = metadata ? metadata.copyAsset : settingsHelper.shouldCopyOriginalAsset();
+        if (!originalAssetsFlag && renderQueueHelper.deferRender('$.__bodymovin.bm_sourceHelper.saveNextStillInSequence();')) {
+            return;
+        }
 
         bm_eventDispatcher.sendEvent('bm:render:update', 
             {
@@ -366,8 +333,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
         }
         assetsArray.push(currentSavingAsset);
 
-        var originalAssetsFlag = metadata ? metadata.copyAsset : settingsHelper.shouldCopyOriginalAsset();
-
         if (!originalAssetsFlag) {
 
             helperSequenceComp.workAreaStart = Math.max(0, Math.min(totalFrames - 3, currentStillIndex - 1)) / currentSourceData.source.frameRate;
@@ -386,7 +351,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
             // Set cleanup.
             item.onStatusChanged = function() {
                 if (item.status === RQItemStatus.DONE) {
-                    updateCurrentSecond();
                     // Due to an apparent bug, "00000" is appended to the file extension.
                     // NOTE: This appears to be related to the "File Template" setting's
                     //       frame number parameter ('[#####]').
@@ -422,7 +386,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
             };
 
             // Render.
-            app.project.renderQueue.render();
+            renderQueueHelper.render(item);
         } else {
 
             var currentSourceFile = currentSourceData.source.file;
@@ -438,7 +402,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
                 // TODO: inform the user about this and stop render
                 currentSourceFile.copy(file.fsName)
             }
-            updateCurrentSecond();
 
             bm_eventDispatcher.sendEvent('bm:image:process', {
                 /***
@@ -494,7 +457,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
             helperSequenceComp = app.project.items.addComp('tempConverterComp', Math.max(4, currentSourceData.width), Math.max(4, currentSourceData.height), 1, (currentSourceData.totalFrames + 1) / frameRate, frameRate);
             helperSequenceComp.layers.add(currentSourceData.source);
         }
-        scheduleNextSaveStilInSequence();
+        saveNextStillInSequence();
 
     }
 
@@ -518,7 +481,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
         });
 
         currentExportingVideoIndex += 1;
-        app.scheduleTask('$.__bodymovin.bm_sourceHelper.saveNextVideo();', 20, false);
+        app.scheduleTask('$.__bodymovin.bm_sourceHelper.saveNextVideo();', 1, false);
         
     }
 
@@ -541,11 +504,14 @@ $.__bodymovin.bm_sourceHelper = (function () {
         });
 
         currentExportingModelIndex += 1;
-        app.scheduleTask('$.__bodymovin.bm_sourceHelper.saveNextModel();', 20, false);
+        app.scheduleTask('$.__bodymovin.bm_sourceHelper.saveNextModel();', 1, false);
 
     }
 
     function saveNextModel() {
+        if (bm_compsManager.cancelled) {
+            return;
+        }
         if (currentExportingModelIndex === modelSources.length) {
             audioSourceHelper.save(onAudioFinishSave, assetsArray);
         } else {
@@ -554,7 +520,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
     }
 
     function onDataFinishSave() {
-        finishImageSave();
+        bm_renderManager.imagesReady();
     }
 
     function onAudioFinishSave() {
@@ -562,6 +528,9 @@ $.__bodymovin.bm_sourceHelper = (function () {
     }
 
     function saveNextVideo() {
+        if (bm_compsManager.cancelled) {
+            return;
+        }
         if (currentExportingVideoIndex === videoSources.length) {
             saveNextModel();
         } else {
@@ -578,13 +547,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
     }
 
     //// IMAGE SEQUENCE FUNCTIONS END
-
-    function finishImageSave() {
-
-        renderQueueHelper.restoreRenderQueue();
-
-        bm_renderManager.imagesReady();
-    }
 
     function fixBugNameFile(imageName, fsName, suffix) {
         var bug = new File(fsName + suffix);
@@ -609,11 +571,15 @@ $.__bodymovin.bm_sourceHelper = (function () {
         }
         var currentSourceData = imageSources[currentExportingImage];
         var metadata = currentSourceData.metadata;
-        bm_eventDispatcher.sendEvent('bm:render:update', {type: 'update', message: 'Exporting image: ' + currentSourceData.name, compId: currentCompID, progress: currentExportingImage / imageSources.length});
         var currentSource = currentSourceData.source;
         var sourceFile = currentSource.file;
         var sourceExtension = sourceFile ? sourceFile.name.substr(sourceFile.name.lastIndexOf('.') + 1).toLowerCase() : '';
         var copyWebImage = sourceExtension === 'png' || sourceExtension === 'jpg' || sourceExtension === 'jpeg' || sourceExtension === 'webp';
+        var originalAssetsFlag = copyWebImage || (metadata ? metadata.copyAsset : settingsHelper.shouldCopyOriginalAsset());
+        if (!originalAssetsFlag && renderQueueHelper.deferRender('$.__bodymovin.bm_sourceHelper.saveNextImage();')) {
+            return;
+        }
+        bm_eventDispatcher.sendEvent('bm:render:update', {type: 'update', message: 'Exporting image: ' + currentSourceData.name, compId: currentCompID, progress: currentExportingImage / imageSources.length});
         var imageName = getImageName(currentSourceData.source_name, 'img_' + currentExportingImage, copyWebImage ? sourceExtension : 'png', metadata);
 
         var renderFileData = bm_fileManager.createFile(imageName, ['raw','images']);
@@ -633,8 +599,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
             currentSavingAsset.sid = essentialPropertyId;
         }
         assetsArray.push(currentSavingAsset);
-        var originalAssetsFlag = copyWebImage || (metadata ? metadata.copyAsset : settingsHelper.shouldCopyOriginalAsset());
-
         if (!originalAssetsFlag) {
             var helperComp = app.project.items.addComp('tempConverterComp', Math.max(4, currentSource.width), Math.max(4, currentSource.height), 1, 1, 1);
             helperComp.layers.add(currentSource);
@@ -654,7 +618,6 @@ $.__bodymovin.bm_sourceHelper = (function () {
             // Set cleanup.
             item.onStatusChanged = function() {
                 if (item.status === RQItemStatus.DONE) {
-                    updateCurrentSecond();
                     // Due to an apparent bug, "00000" is appended to the file extension.
                     // NOTE: This appears to be related to the "File Template" setting's
                     //       frame number parameter ('[#####]').
@@ -683,13 +646,12 @@ $.__bodymovin.bm_sourceHelper = (function () {
             };
 
             // Render.
-            app.project.renderQueue.render();
+            renderQueueHelper.render(item);
 
             helperComp.remove();
         } else {
             var currentSourceFile = currentSourceData.source.file;
             currentSourceFile.copy(file.fsName);
-            updateCurrentSecond();
 
             bm_eventDispatcher.sendEvent('bm:image:process', {
                 /***
@@ -718,10 +680,10 @@ $.__bodymovin.bm_sourceHelper = (function () {
         }
         if(currentSavingAsset.t === 'seq') {
             currentStillIndex += 1;
-            scheduleNextSaveStilInSequence();
+            saveNextStillInSequence();
         } else {
             currentExportingImage += 1;
-            scheduleNextSaveImage();
+            saveNextImage();
         }
     }
 
@@ -761,8 +723,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
         folder.changePath('images/');
         assetsArray = assets;
 
-        renderQueueHelper.backupRenderQueue();
-        scheduleNextSaveImage();  
+        saveNextImage();
     }
     
     function addFont(fontName, fontFamily, fontStyle, fontLocation) {
@@ -844,8 +805,8 @@ $.__bodymovin.bm_sourceHelper = (function () {
         addFont : addFont,
         getFonts : getFonts,
         reset: reset,
-        scheduleNextSaveStilInSequence: scheduleNextSaveStilInSequence,
-        scheduleNextSaveImage: scheduleNextSaveImage,
+        saveNextStillInSequence: saveNextStillInSequence,
+        saveNextImage: saveNextImage,
         saveNextVideo: saveNextVideo,
         saveNextModel: saveNextModel,
     };
