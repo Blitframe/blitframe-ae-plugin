@@ -1,4 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { ChatResults, type ChatSelection } from './ChatResults';
+import { ResultPreview } from './Previews';
+import { variationLabel } from './VariationList';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentId, AgentInfo } from '../../core/agent/detect';
 import type { AgentModel } from '../../core/agent/run';
 import { Icon } from '../components/Icon';
@@ -24,6 +27,10 @@ const rememberAgent = (agent: AgentId | null) => {
 const PLAN: Record<AgentId, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' };
 
 const STEP_NAMES: Record<string, string> = {
+  create_variation: 'Made a variation',
+  create_variation_batch: 'Started a batch of variations',
+  get_variation_batch: 'Checked the variations',
+  list_variations: 'Read the variations',
   get_project: 'Read the composition',
   inspect_layers: 'Read its layers',
   get_version: 'Read a version',
@@ -55,7 +62,8 @@ export function instructions(ad: AdRef, empty: boolean, inAfterEffects: number |
         : inAfterEffects
           ? ' Version ' + inAfterEffects + ' of it is open in After Effects.'
           : ''),
-    'Change the composition only by making new versions of it in Blitframe, and never touch another project. Render only when the user asks.',
+    'Work only on this project. For a single edit, pass the selected variation explicitly to edit_project. Render only when the user asks.',
+    'When asked for alternative variations, create named variations from the selected variation with create_variation or create_variation_batch (fromVariation). Keep the source unchanged. Check batch completion with get_variation_batch and report partial failures.',
     'To change more than text, images or video, never write data.json out in a tool call: download it (get_file_url, then curl), edit the local copy with small edits or a script, upload it (create_upload, then curl PUT to the URL it gives) and pass that upload to edit_project. Read and write it as UTF-8.',
     'After you make a version, say its number: the panel renders it and the user opens it in After Effects from there. Answer in a few short sentences.',
     'When you render, give the user the download link, and a render link if they asked to share it.',
@@ -110,12 +118,12 @@ export function ChatView({
   agents,
   folder,
   disabled,
-  hereId,
+  linked,
   hereNumber,
-  replaceName,
   before,
   onFirstMessage,
   onOpenVersion,
+  selection,
 }: {
   chats: Chats;
   adKey: string;
@@ -125,12 +133,12 @@ export function ChatView({
   agents: AgentInfo[];
   folder: string | null;
   disabled: boolean;
-  hereId: string | null;
+  linked: ReadonlyMap<string, { comp: { name: string }; versionId: string | null }>;
   hereNumber: number | null;
-  replaceName: string | null;
   before: () => Promise<number>;
   onFirstMessage: (text: string) => void;
-  onOpenVersion: (versionId: string, replace: boolean) => void;
+  onOpenVersion: (versionId: string, replace: boolean, variation: string) => void;
+  selection: ChatSelection;
 }) {
   const services = useServices();
   const { store } = services;
@@ -146,17 +154,7 @@ export function ChatView({
   const composer = chats.draft(adKey);
   const { text: draft, files, waiting } = composer;
   const failure = upload?.failure;
-  // One chat per ad; an ad that had several before keeps showing the one used last.
-  const [chatId] = useState(() => {
-    const last = store.get<string | null>('chat.last.' + adKey, null);
-    return (
-      waiting[0]?.chatId ??
-      entries.find((e) => chats.running(adKey + '/' + e.id))?.id ??
-      entries.find((e) => e.id === last)?.id ??
-      entries[0]?.id ??
-      String(Date.now())
-    );
-  });
+  const [chatId] = useState(() => chats.currentId(adKey));
   const key = adKey + '/' + chatId;
   const current = chats.get(key);
   const running = chats.running(key);
@@ -191,8 +189,37 @@ export function ChatView({
     };
   }, [agent, models, services]);
 
+  // All result groups use the same space, excluding chat padding and its scrollbar.
+  const [resultSpace, setResultSpace] = useState({ width: 0, height: 0, clientWidth: 0, clientHeight: 0 });
+  const followLatest = useRef(true);
   useEffect(() => {
-    list.current?.scrollTo({ top: current.messages.length || waiting.length ? list.current.scrollHeight : 0 });
+    const el = list.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      if (width && height) setResultSpace({ width, height, clientWidth: el.clientWidth, clientHeight: el.clientHeight });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  // Keep the latest batch in view when docking or resizing, unless the user
+  // has scrolled up to read earlier messages.
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el && followLatest.current && el.lastElementChild?.matches('[data-chat-results]')) el.scrollTop = el.scrollHeight;
+  }, [resultSpace]);
+
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const last = el.lastElementChild;
+    // A large result group can fill the chat. Start at its title and first row.
+    const top =
+      last?.matches('[data-chat-results]') && last.clientHeight > el.clientHeight
+        ? el.scrollTop + last.getBoundingClientRect().top - el.getBoundingClientRect().top
+        : el.scrollHeight;
+    el.scrollTo({ top: current.messages.length || waiting.length ? top : 0 });
   }, [current.messages, running, waiting, failure]);
 
   useEffect(() => {
@@ -215,9 +242,9 @@ export function ChatView({
   const efforts = model?.efforts ?? [];
   const label = agent ? [agent.name, model?.id ? model.name : ''].filter(Boolean).join(' · ') : '';
   const canSend = !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
-  const latest = useRef('');
+  const latest = useRef({ variation: ad.variation, text: '' });
   useEffect(() => {
-    latest.current = instructions(ad, empty, hereNumber);
+    latest.current = { variation: ad.variation, text: instructions(ad, empty, hereNumber) };
   });
 
   // While the agent works, a message waits in line and goes when the turn ends, or sooner with Send now.
@@ -241,7 +268,10 @@ export function ChatView({
       return true;
     }
     store.set('chat.last.' + adKey, chatId);
-    if (running) chats.enqueue(key, ad, { shown, request }, before, () => latest.current);
+    if (running)
+      chats.enqueue(key, ad, { shown, request }, before, () =>
+        latest.current.variation === ad.variation ? latest.current.text : request.instructions,
+      );
     else {
       if (!entries.length) onFirstMessage(text);
       void chats.send(key, ad, request, before, shown);
@@ -282,11 +312,21 @@ export function ChatView({
         if (canSend) addFiles([...e.dataTransfer.files].map((f) => (f as File & { path?: string }).path ?? ''));
       }}
       data-chat
+      data-showing-results={(last?.role === 'results' && !files.length) || undefined}
     >
-      <div className="chat-list" ref={list}>
+      <div
+        className="chat-list"
+        ref={list}
+        onScroll={({ currentTarget: el }) => {
+          // Chromium can report the previous scroll offset against the new dock
+          // size before ResizeObserver has had a chance to lay out the cards.
+          if (el.clientWidth !== resultSpace.clientWidth || el.clientHeight !== resultSpace.clientHeight) return;
+          followLatest.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        }}
+      >
         {current.messages.length === 0 && !waiting.length && (
           <div className="chat-start" data-chat-start>
-            <h2>{empty ? 'What should ' + ad.name + ' be?' : 'What should change in ' + ad.name + '?'}</h2>
+            <h2>{empty ? 'What should ' + ad.name + ' be?' : 'What should change in ' + (ad.variation === 'main' ? ad.name : ad.variation) + '?'}</h2>
             <p>
               {failure
                 ? 'You can still leave a message. It will wait until the upload succeeds.'
@@ -335,17 +375,45 @@ export function ChatView({
                 <Markdown text={m.text} onLink={(url) => services.openUrl(url)} />
               </div>
             );
-          if (m.role === 'version')
+          if (m.role === 'results')
+            return (
+              <ChatResults
+                key={key + '/' + i}
+                selection={selection}
+                project={ad.projectId}
+                chats={chats}
+                chatKey={key}
+                results={m}
+                space={resultSpace}
+              />
+            );
+          if (m.role === 'version') {
+            const target = m.version.variation ?? 'main';
+            const here = linked.get(target);
+            const replaceName = here?.comp.name;
+            const active = target === ad.variation && selection.version === m.version.id;
             return (
               <div className="chat-version" key={i} data-chat-version={m.version.number}>
-                <div className="chat-version-text">
-                  <strong>Version {m.version.number}</strong>
-                  <span className="muted ellipsis" title={m.version.message}>
-                    {m.version.message}
+                <button
+                  className="chat-version-pick"
+                  aria-label={'Select Version ' + m.version.number + ' in Versions'}
+                  aria-pressed={active}
+                  onClick={() => selection.pick(target, m.version)}
+                >
+                  <ResultPreview id={m.version.id} renders={selection.renders} previews={selection.previews} number={m.version.number}>
+                    {(image) => image}
+                  </ResultPreview>
+                  <span className="chat-version-text">
+                    <strong>Version {m.version.number}</strong>
+                    <span className="muted ellipsis" title={variationLabel(target) + ' · ' + m.version.message}>
+                      {target === 'main' ? '' : variationLabel(target) + ' · '}
+                      {m.version.message}
+                    </span>
                   </span>
-                </div>
+                  <Icon name={active ? 'ok' : 'chevronRight'} />
+                </button>
                 <div className="chat-version-actions">
-                  {m.version.id === hereId ? (
+                  {m.version.id === here?.versionId ? (
                     <span className="here">In After Effects</span>
                   ) : (
                     <>
@@ -353,7 +421,7 @@ export function ChatView({
                         <button
                           className="outline"
                           disabled={disabled}
-                          onClick={() => onOpenVersion(m.version.id, true)}
+                          onClick={() => onOpenVersion(m.version.id, true, target)}
                           title={'Replace ' + replaceName + ' in After Effects with version ' + m.version.number}
                           data-chat-replace-version
                         >
@@ -363,7 +431,7 @@ export function ChatView({
                       <button
                         className="outline"
                         disabled={disabled}
-                        onClick={() => onOpenVersion(m.version.id, false)}
+                        onClick={() => onOpenVersion(m.version.id, false, target)}
                         title="Open it as a new composition in After Effects"
                         data-chat-open-version
                       >
@@ -374,6 +442,7 @@ export function ChatView({
                 </div>
               </div>
             );
+          }
           const live = !!running && i === current.messages.length - 1;
           const failed = m.steps.some((s) => s.state === 'failed' && changes(s));
           if (!live && !open.has(i))
@@ -507,7 +576,7 @@ export function ChatView({
             ref={input}
             rows={1}
             autoFocus
-            placeholder={empty ? 'Describe the composition' : 'Describe a change'}
+            placeholder={empty ? 'Describe the composition' : ad.variation === 'main' ? 'Describe a change' : 'Describe a change to ' + ad.variation}
             value={draft}
             disabled={disabled}
             onChange={(e) => {
@@ -580,7 +649,14 @@ export function ChatView({
               />
             )}
             <div className="menu-anchor chat-agent" ref={pickerRoot}>
-              <button className="quiet" aria-expanded={pickerOpen} onClick={() => setPickerOpen(!pickerOpen)} title={label} data-chat-agent>
+              <button
+                className="quiet"
+                aria-expanded={pickerOpen}
+                onClick={() => setPickerOpen(!pickerOpen)}
+                title={label}
+                aria-label={label}
+                data-chat-agent
+              >
                 <span className={'agent-dot ' + (agent?.id ?? '')} />
                 <span className="ellipsis">{label}</span>
                 <Icon name="chevronDown" />

@@ -1,8 +1,11 @@
+import { variationLabel } from './VariationList';
+import { Previews } from './Previews';
+import type { PagePosition } from '../components/ScrollPages';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { AgentInfo } from '../../core/agent/detect';
 import { ApiError } from '../../core/blitframe/api';
 import type { Published } from '../../core/blitframe/publish';
-import type { Page, Project, Version } from '../../core/blitframe/types';
+import type { Page, Project, Version, Variation } from '../../core/blitframe/types';
 import type { CompositionInfo, CompositionList } from '../../shared/bridge';
 import { errorMessage, useConnection, useMenu, usePanelWidth, useStored } from '../hooks';
 import { useImports } from '../import/useImports';
@@ -19,7 +22,7 @@ import { UploadTask, type Upload } from './UploadTask';
 import { VersionsPanel } from './VersionsPanel';
 import { useRenders } from './useRenders';
 import { ChatView, instructions } from './ChatView';
-import { adKeyOf, Chats, useChats, type AdRef, type MadeVersion } from './chats';
+import { adKeyOf, conversationKey, Chats, useChats, type AdRef, type MadeVersion } from './chats';
 
 // A compact split leaves 260px for chat and 240px for versions, including the divider.
 const SIDE_BY_SIDE = 500;
@@ -69,7 +72,16 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [homeTick, setHomeTick] = useState(0);
   const [agents, setAgents] = useState<AgentInfo[] | null>(null);
   const [checkingAgents, setCheckingAgents] = useState(false);
-  const [selected, setSelected] = useState<{ id: string; play: boolean } | null>(null);
+  const [selected, setSelected] = useState<{ id: string; play: boolean; pinned?: Version } | null>(null);
+  const [browse, setBrowse] = useState(false);
+  const [filter, setFilter] = useState('');
+  const [variations, setVariations] = useState<{ key: string; page: Page<Variation> } | null>(null);
+  const [historyReset, setHistoryReset] = useState(0);
+  const [pendingHead, setPendingHead] = useState<{ key: string; id: string } | null>(null);
+  const [reveal, setReveal] = useState<{ name: string; headVersionId: string | null; key: number } | null>(null);
+  const side = useRef<HTMLElement>(null);
+  const activePick = useRef<AbortController | null>(null);
+  const refreshHistory = useCallback(() => setVersionsTick((t) => t + 1), []);
   const [toast, setToast] = useState<Toast | null>(null);
   const [fresh, setFresh] = useState<Record<string, { number: number; ad: AdRef }>>({});
   const [tasks, setTasks] = useState<Upload[]>([]);
@@ -219,6 +231,32 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const linkById = history.linksFor(project, workspaceId);
   const linkOf = (c: CompositionInfo) => linkById(c.id);
   const adKey = ad ? adKeyOf(workspaceId, ad) : '';
+  const chatKey = ad ? conversationKey(workspaceId, ad) : '';
+  const projectId = ad?.projectId ?? '';
+  const previews = useMemo(() => new Previews(blitframe, projectId), [blitframe, projectId]);
+  const [position] = useState(() => new Map<string, PagePosition>());
+  const firstVariations = variations?.key === chatKey ? variations.page : undefined;
+  const hasVariations =
+    browse || (!!ad && ad.variation !== 'main') || !!firstVariations?.next || !!firstVariations?.items.some((v) => v.name !== 'main');
+  useEffect(() => {
+    if (!visible || !chatKey || localId) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    blitframe
+      .listVariations(projectId, signal, { limit: 20 })
+      .then((page) => {
+        if (!signal.aborted) setVariations({ key: chatKey, page });
+      })
+      .catch((err) => {
+        if (!signal.aborted) {
+          console.warn('variations: ' + errorMessage(err));
+          // Keep a way to open the list and retry even when discovery failed.
+          setVariations((old) => (old?.key === chatKey ? old : { key: chatKey, page: { items: [], next: null } }));
+        }
+      });
+    return () => controller.abort();
+  }, [visible, chatKey, projectId, localId, versionsTick, blitframe]);
+  useEffect(() => () => activePick.current?.abort(), [chatKey]);
 
   useEffect(() => {
     if (!visible || !adKey || localId) return;
@@ -241,14 +279,41 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const currentVersions = versions?.key === adKey ? versions : null;
   const firstPage = currentVersions?.page ?? null;
   const shownVersions = firstPage?.items ?? null;
-  const renders = useRenders(visible && ad && !local ? ad.projectId : null, versionsTick, shownVersions, selected?.id ?? shownVersions?.[0]?.id);
+  // Use the metadata already fetched for the clicked tile while the full
+  // history loads. Never borrow the previous variation's version or actions.
+  const headId = !currentVersions && pendingHead?.key === adKey ? pendingHead.id : null;
+  const preview = headId ? previews.get(headId) : undefined;
+  const renders = useRenders(
+    visible && ad && !local ? ad.projectId : null,
+    versionsTick,
+    shownVersions,
+    selected?.id ?? shownVersions?.[0]?.id ?? headId ?? undefined,
+  );
+  useEffect(() => {
+    if (shownVersions?.[0]) previews.remember(shownVersions[0]);
+  }, [previews, shownVersions]);
 
   const goHome = () => {
+    activePick.current?.abort();
+    setPendingHead(null);
+    setSelected(null);
+    setBrowse(false);
+    setFilter('');
+    setReveal(null);
+    position.clear();
     setLocalId(null);
     setStored(null);
   };
 
   const openAd = (a: AdRef) => {
+    activePick.current?.abort();
+    setPendingHead(null);
+    setBrowse(false);
+    if (a.projectId !== ad?.projectId) {
+      position.clear();
+      setFilter('');
+      setReveal(null);
+    }
     setSuggested(null);
     // A new upload has no server id until import succeeds. Never persist its local id.
     const temporary = a.projectId.startsWith('upload-');
@@ -258,6 +323,50 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     setEditingName(false);
     setFresh(({ [a.projectId]: _seen, ...rest }) => rest);
     imports.clear();
+  };
+
+  const chooseVariation = (name: string, headId: string | null) => {
+    if (!ad) return;
+    activePick.current?.abort();
+    // A selection changes the edit target, not the conversation or the open tab.
+    if (ad.variation !== name) {
+      const next = { ...ad, variation: name, workspaceId };
+      setPendingHead(headId ? { key: adKeyOf(workspaceId, next), id: headId } : null);
+      setStored(next);
+    }
+    setSelected(null);
+  };
+
+  const pickResult = async (name: string, version?: MadeVersion, headVersionId?: string) => {
+    if (!ad) return;
+    activePick.current?.abort();
+    const controller = (activePick.current = new AbortController());
+    const { signal } = controller;
+    try {
+      const v = version ? (shownVersions?.find((item) => item.id === version.id) ?? (await blitframe.getVersion(version.id, signal))) : null;
+      if (signal.aborted) return;
+      if (v && v.projectId !== ad.projectId) throw new Error('Version belongs to a different composition.');
+      chooseVariation(name, firstVariations?.items.find((item) => item.name === name)?.headVersionId ?? headVersionId ?? null);
+      if (v) {
+        setSelected({ id: v.id, play: false, pinned: v });
+        setBrowse(false);
+        setHistoryReset((n) => n + 1);
+      } else {
+        setBrowse(true);
+        // Keep a matching filtered list and its position. A distant chat result
+        // can be shown alongside the first page without opening a search box.
+        const row = side.current?.querySelector<HTMLElement>('[data-variation="' + CSS.escape(name) + '"]');
+        if (row) {
+          row.scrollIntoView({ block: 'nearest' });
+        } else {
+          position.clear();
+          setFilter('');
+          setReveal((prev) => ({ name, headVersionId: headVersionId ?? null, key: (prev?.key ?? 0) + 1 }));
+        }
+      }
+    } catch (err) {
+      if (!signal.aborted) notify(errorMessage(err), { error: true });
+    }
   };
 
   const renderNow = (versionId: string) => void renders.render(versionId).finally(() => setVersionsTick((t) => t + 1));
@@ -270,11 +379,15 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       const newest = (await blitframe.listVersions(a.projectId, a.variation, undefined, { limit: 1 })).items[0];
       if (newest && newest.number > before) v = { id: newest.id, number: newest.number, message: newest.message };
     }
+    refreshHistory();
     if (!v) return null;
+    if (v.variation) a = { ...a, variation: v.variation };
     const version = v;
     renderNow(version.id);
     setHomeTick((t) => t + 1);
     if (sameAd(adRef.current, a)) {
+      setBrowse(false);
+      setHistoryReset((n) => n + 1);
       setSelected({ id: version.id, play: true });
       notify('Version ' + version.number + ' is ready');
     } else {
@@ -296,14 +409,20 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     return run;
   }, []);
 
-  const fromAd = (c: CompositionInfo) => {
-    const l = linkOf(c);
-    return !!l && !!ad && l.projectId === ad.projectId && l.variation === ad.variation;
-  };
-  const linked = comps.filter(fromAd);
-  const hereComp =
-    linked.find((c) => c.id === project?.activeId) ?? linked.reduce<CompositionInfo | null>((a, c) => (!a || c.id > a.id ? c : a), null);
-  const hereId = hereComp ? (linkOf(hereComp)?.versionId ?? null) : null;
+  // A previous chat message still belongs to the same variation even if
+  // the user is previewing another one. Resolve its AE actions independently.
+  const linked = new Map<string, { comp: CompositionInfo; versionId: string | null }>();
+  for (const comp of comps) {
+    const link = linkOf(comp);
+    if (!ad || !link || link.projectId !== ad.projectId) continue;
+    const prior = linked.get(link.variation)?.comp;
+    if (!prior || comp.id === project?.activeId || (prior.id !== project?.activeId && comp.id > prior.id)) {
+      linked.set(link.variation, { comp, versionId: link.versionId });
+    }
+  }
+  const here = ad ? linked.get(ad.variation) : undefined;
+  const hereComp = here?.comp ?? null;
+  const hereId = here?.versionId ?? null;
   const hereNumber = shownVersions?.find((v) => v.id === hereId)?.number ?? null;
   const fromHere = new Set(comps.map((c) => linkOf(c)?.projectId).filter((id): id is string => !!id));
 
@@ -318,14 +437,14 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     });
     const pick =
       mine.find((m) => m.c.id === project!.activeId) ?? mine.reduce<(typeof mine)[number] | null>((a, m) => (!a || m.c.id > a.c.id ? m : a), null);
-    setSuggested(ad && project!.project && pick && !mine.some((m) => sameAd(m.a, ad)) ? pick.a : null);
+    setSuggested(ad && project!.project && pick && !mine.some((m) => m.a.projectId === ad.projectId) ? pick.a : null);
   }
 
-  const openVersion = (v: Version, replace: boolean) => {
+  const openVersion = (v: Version, replace: boolean, target = ad?.variation) => {
     if (!ad || opening.current.has(v.id)) return;
     opening.current.add(v.id);
-    const a = ad;
-    const old = replace ? hereComp : null;
+    const a = { ...ad, variation: target ?? ad.variation };
+    const old = replace ? linked.get(a.variation)?.comp : null;
     const oldFolder = old ? (linkOf(old)?.folderId ?? null) : null;
     setWaitingId(v.id);
     void inAfterEffects(async () => {
@@ -373,10 +492,10 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     const a = published && { ...task.ad, projectId: published.projectId };
     const here = sameAd(adRef.current, task.ad);
     chats.finishUpload(
-      adKeyOf(task.workspaceId, task.ad),
+      conversationKey(task.workspaceId, task.ad),
       task.to.kind === 'new',
       a && published && task.workspaceId === workspaceId
-        ? { ad: a, key: adKeyOf(workspaceId, a), instructions: instructions(a, false, published.version.number) }
+        ? { ad: a, key: conversationKey(workspaceId, a), instructions: instructions(a, false, published.version.number) }
         : undefined,
     );
     if (task.to.kind === 'new' && here && !a) goHome();
@@ -387,6 +506,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       return;
     }
     const v = published.version;
+    if (task.to.kind === 'existing') chats.recordVersion(conversationKey(workspaceId, a), a, v);
     if (v.renderable) renderNow(v.id);
     setHomeTick((t) => t + 1);
     setVersionsTick((t) => t + 1);
@@ -445,6 +565,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     const a = ad;
     try {
       const made = await blitframe.restoreVersion(a.projectId, a.variation, v.id, 'Restored version ' + v.number);
+      chats.recordVersion(conversationKey(workspaceId, a), a, made);
       if (made.renderable) renderNow(made.id);
       setVersionsTick((t) => t + 1);
       setHomeTick((t) => t + 1);
@@ -627,25 +748,26 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   const newest = shownVersions?.[0] ?? null;
   const failure = currentUpload?.status.failure;
-  const waiting = chats.draft(adKey).waiting.length;
+  const waiting = chats.draft(chatKey).waiting.length;
   const cancelUpload =
     currentUpload?.status.cancel &&
     (() => {
-      const draft = chats.draft(adKey);
+      const draft = chats.draft(chatKey);
       if (currentUpload.to.kind === 'new' && (draft.waiting.length || draft.text.trim() || draft.files.length)) {
         setDiscarding(currentUpload.ad);
       } else currentUpload.status.cancel?.();
     });
-  const poster = newest ? renders.posterOf(newest) : null;
+  const poster = newest ? renders.posterOf(newest) : headId ? (renders.posterById(headId) ?? preview?.poster) : null;
+  const composition = newest?.composition ?? preview?.version?.composition;
   const format = currentUpload
     ? aspect(currentUpload.comp.width, currentUpload.comp.height) + ' · ' + clock(currentUpload.comp.duration)
-    : newest?.composition
-      ? aspect(newest.composition.width, newest.composition.height) + ' · ' + clock(newest.composition.durationSeconds)
+    : composition
+      ? aspect(composition.width, composition.height) + ' · ' + clock(composition.durationSeconds)
       : shownVersions
         ? 'No versions yet'
         : '';
   const others = new Map<string, { ad: AdRef; working: boolean; text: string }>();
-  for (const w of working.values()) if (!sameAd(w, ad)) others.set(w.projectId, { ad: w, working: true, text: 'Working…' });
+  for (const w of working.values()) if (w.projectId !== ad.projectId) others.set(w.projectId, { ad: w, working: true, text: 'Working…' });
   for (const f of Object.values(fresh))
     if (!sameAd(f.ad, ad) && !others.has(f.ad.projectId))
       others.set(f.ad.projectId, { ad: f.ad, working: false, text: 'Version ' + f.number + ' ready' });
@@ -688,6 +810,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     <>
       <div
         className={'bf-body' + (wide ? '' : ' stack')}
+        data-variations={hasVariations || undefined}
         data-agent-setup={(!imports.started && agents && !ready && !suggested) || undefined}
         data-failed-upload={!!failure || undefined}
         style={{ ['--side' as string]: versionsWidth + 'px' }}
@@ -736,6 +859,11 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             <span className="ad-format muted ellipsis" title={format}>
               {format}
             </span>
+            {hasVariations && (
+              <span className="short-variation ellipsis" title={variationLabel(ad.variation)}>
+                {variationLabel(ad.variation)}
+              </span>
+            )}
           </div>
           <button
             className="icon ad-new"
@@ -774,9 +902,35 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             </div>
           )}
         </div>
-        <aside className={'bf-side' + (failure ? ' failed' : '')} aria-label="Versions" data-side data-compact={versionsWidth < 360 || undefined}>
+        <aside
+          ref={side}
+          className={'bf-side' + (failure ? ' failed' : '')}
+          aria-label="Versions"
+          data-side
+          data-compact={versionsWidth < 360 || undefined}
+          data-tight={versionsWidth < 300 || undefined}
+          data-long-names={(versionsWidth < 520 && firstVariations?.items.some((v) => v.name.length > 16)) || undefined}
+        >
           <VersionsPanel
-            key={adKey}
+            key={chatKey}
+            historyReset={historyReset}
+            pendingVersion={preview?.version}
+            pendingPoster={poster}
+            browser={{
+              open: browse,
+              query: filter,
+              reveal,
+              first: firstVariations,
+              position,
+              previews,
+              switchTab: (open) => {
+                activePick.current?.abort();
+                setBrowse(open);
+              },
+              setQuery: setFilter,
+              choose: chooseVariation,
+            }}
+            pinned={selected?.pinned ?? null}
             projectId={ad.projectId}
             variation={ad.variation}
             firstPage={firstPage}
@@ -806,7 +960,10 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             listHeight={wide ? null : listHeight}
             compact={versionsWidth < 300}
             renders={renders}
-            onSelect={(v, play = true) => setSelected({ id: v.id, play })}
+            onSelect={(v, play = true) => {
+              activePick.current?.abort();
+              setSelected({ id: v.id, play, pinned: selected?.pinned });
+            }}
             onOpen={openVersion}
             onOpenUrl={(url) => services.openUrl(url)}
             onUpload={() => showPicker()}
@@ -874,26 +1031,40 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
           )}
           {content && <div className="bf-content">{content}</div>}
           {/* Kept, hidden, under the import log: a draft and its attachments outlast an import. */}
-          {agents && (shownVersions || currentUpload) && (
-            <div className="bf-chat" hidden={!!content}>
+          {agents && (shownVersions || currentUpload || !!chats.list(chatKey).length || hasVariations) && (
+            <div className="bf-chat" data-compact={chatWidth < 450 || undefined} hidden={!!content}>
               <ChatView
-                key={chats.draft(adKey).key}
+                key={chats.draft(chatKey).key}
                 chats={chats}
-                adKey={adKey}
+                adKey={chatKey}
+                selection={{
+                  variation: ad.variation,
+                  version: selected?.id ?? shownVersions?.[0]?.id,
+                  previews,
+                  renders,
+                  pick: pickResult,
+                  refresh: refreshHistory,
+                }}
                 ad={ad}
                 empty={!currentUpload && shownVersions?.length === 0}
                 upload={currentUpload?.status}
                 agents={agents}
                 folder={project?.projectFolder ?? null}
-                disabled={false}
-                hereId={hereId}
+                disabled={(!shownVersions && !currentUpload) || !!(uploadFor(ad.projectId) && !currentUpload)}
+                linked={linked}
                 hereNumber={hereNumber}
-                replaceName={hereComp?.name ?? null}
                 before={() => blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((page) => page.items[0]?.number ?? 0)}
                 onFirstMessage={(text) => ad.name === UNTITLED && void rename(nameFrom(text), ad)}
-                onOpenVersion={(id, replace) => {
+                onOpenVersion={(id, replace, target) => {
                   const v = shownVersions?.find((x) => x.id === id);
-                  if (v) openVersion(v, replace);
+                  if (v) openVersion(v, replace, target);
+                  else
+                    void blitframe
+                      .getVersion(id)
+                      .then((version) => {
+                        if (sameAd(adRef.current, ad) && version.projectId === ad.projectId) openVersion(version, replace, target);
+                      })
+                      .catch((err) => notify(errorMessage(err), { error: true }));
                 }}
               />
             </div>

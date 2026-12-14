@@ -15,6 +15,14 @@ const go = (selector: string) => async (page: Page) => {
   await page.locator(selector).click();
 };
 
+// Read a frame of the mock video before taking the screenshot.
+const previewFrame = async (page: Page) => {
+  await page.locator('[data-player-video]').evaluate(async (video: HTMLVideoElement) => {
+    await video.play();
+    video.pause();
+  });
+};
+
 const tickFirst = async (page: Page, n: number) => {
   for (let i = 0; i < n; i++) await page.locator('[data-comp] input[type="checkbox"]').nth(i).check();
 };
@@ -138,6 +146,42 @@ const SCREENS: Screen[] = [
     reach: async (page) => {
       await page.locator('[data-home-new]').click();
       await page.locator('[data-chat-start]').waitFor({ timeout: 20_000 });
+    },
+  },
+  {
+    name: 'blitframe-variations',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=240',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.getByRole('button', { name: /^Variations/i }).click();
+      await page.locator('[data-variation="sunset"]').waitFor();
+      await page.locator('[data-variation="main"] img').waitFor({ state: 'attached', timeout: 20000 });
+      await previewFrame(page);
+    },
+  },
+  {
+    name: 'blitframe-variation-versions',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=10',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.getByRole('button', { name: /^Variations/i }).click();
+      await page.locator('[data-variation="sunset"] button').click();
+      await page.getByRole('button', { name: /^Versions/i }).click();
+      await page.locator('[data-version="25"].picked').waitFor();
+      await previewFrame(page);
+    },
+  },
+  {
+    name: 'blitframe-batch',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&batch=240',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.locator('[data-chat-input]').fill('Make 240 variations.');
+      await page.locator('[data-chat-send]').click();
+      await page.getByRole('button', { name: 'Select look-004 in Variations' }).click();
+      await page.locator('[data-variation="look-004"].picked').waitFor();
+      await page.locator('[data-variation="look-004"] img').waitFor({ state: 'attached', timeout: 20000 });
+      await previewFrame(page);
     },
   },
   { name: 'blitframe-linked', state: 'blitframe&tab=blitframe&linked=1&ad=1' },

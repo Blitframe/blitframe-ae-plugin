@@ -1,3 +1,5 @@
+import { TurnResults, mergeBatch, type Results } from './turnResults';
+import type { VariationBatch } from '../../core/blitframe/types';
 import { useSyncExternalStore } from 'react';
 import type { AgentId } from '../../core/agent/detect';
 import type { AgentEvent, RunHandle } from '../../core/agent/run';
@@ -10,6 +12,7 @@ export interface AdRef {
 }
 
 export interface MadeVersion {
+  variation?: string;
   id: string;
   number: number;
   message: string;
@@ -27,6 +30,7 @@ export type Message =
   | { role: 'agent'; text: string }
   | { role: 'steps'; steps: Step[] }
   | { role: 'error'; text: string }
+  | Results
   | { role: 'version'; version: MadeVersion };
 
 export interface Chat {
@@ -77,6 +81,9 @@ const MAX_DETAIL = 2000;
 
 export const adKeyOf = (workspaceId: string, ad: { projectId: string; variation: string }) => workspaceId + '/' + ad.projectId + '/' + ad.variation;
 
+// One conversation per composition. Keep the existing storage keys for original ads.
+export const conversationKey = (workspace: string, ad: AdRef) => adKeyOf(workspace, { ...ad, variation: 'main' });
+
 // Every chat with the agent, for every ad, kept here and not in the screen that started a turn: leaving an ad, opening another or
 // switching tabs keeps a turn running. Only Stop, or closing After Effects, ends one.
 export class Chats {
@@ -110,6 +117,20 @@ export class Chats {
 
   list(adKey: string): ChatEntry[] {
     return this.services.store.get<ChatEntry[] | null>('chats.' + adKey, null) ?? [];
+  }
+
+  // A manual version can be the first message. Use the same id as the mounted chat,
+  // respecting projects that still have several conversations from older releases.
+  currentId(adKey: string): string {
+    const entries = this.list(adKey);
+    const last = this.services.store.get<string | null>('chat.last.' + adKey, null);
+    return (
+      this.drafts.get(adKey)?.waiting[0]?.chatId ??
+      entries.find((e) => this.running(adKey + '/' + e.id))?.id ??
+      entries.find((e) => e.id === last)?.id ??
+      entries[0]?.id ??
+      'default'
+    );
   }
 
   // Keep local paths and unsubmitted text in memory only. An attachment may finish after the project gets its real id.
@@ -226,7 +247,7 @@ export class Chats {
     const entry = queue.find((q) => q.item.id === id);
     const run = this.runs.get(key);
     if (!entry || !run) return;
-    if (run.started && run.handle.steer?.(entry.item.request.prompt)) {
+    if (run.started && run.ad.variation === entry.ad.variation && run.handle.steer?.(entry.item.request.prompt)) {
       this.unqueue(key, id);
       this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'user', ...entry.item.shown }] });
       return;
@@ -281,8 +302,7 @@ export class Chats {
       return this.finish(key, ad, [], start);
     }
     if (pending.signal.aborted) return this.finish(key, ad, null, start);
-    const edits = new Set<string>();
-    const made: MadeVersion[] = [];
+    const results = new TurnResults(ad);
     let expired = false;
     let failed = false;
     let resumed = false;
@@ -299,7 +319,7 @@ export class Chats {
         update((c) => ({ ...c, messages: [...c.messages, { role: 'error', text: e.message }] }));
       }
       if (e.kind === 'tool') {
-        if (/edit_project$/.test(e.name)) edits.add(e.id);
+        results.start(e.id, e.name, e.input);
         const step: Step = { id: e.id, name: e.name, state: 'running', detail: '' };
         update((c) => {
           const last = c.messages[c.messages.length - 1];
@@ -319,8 +339,7 @@ export class Chats {
             ],
           }));
         }
-        const version = e.ok && edits.has(e.id) ? versionIn(e.text) : null;
-        if (version) made.push(version);
+        if (e.ok) results.done(e.id, e.text);
         // Codex numbers its items afresh in every turn, so only this turn's newest step with the id is the one that finished.
         update((c) => {
           let at = c.messages.length - 1;
@@ -338,7 +357,11 @@ export class Chats {
         });
       }
     };
-    const handle = this.services.runAgent(request, onEvent);
+    // Codex resumes without the initial instructions. The selection can change between turns.
+    const handle = this.services.runAgent(
+      request.agent === 'codex' && request.session ? { ...request, prompt: request.instructions + '\n\n' + request.prompt } : request,
+      onEvent,
+    );
     this.runs.set(key, { handle, ad, started: this.runs.get(key)?.started ?? false });
     this.emit();
     await handle.done.catch(() => undefined);
@@ -350,15 +373,46 @@ export class Chats {
       this.set(key, { ...c, sessions });
     }
     // An edit whose answer could not be read still made a version; the ad's newest one stands for it.
-    await this.finish(key, ad, edits.size > made.length ? null : made, start);
+    await this.finish(key, ad, results.missing ? null : results.versions, start, results.group());
   }
 
-  private async finish(key: string, ad: AdRef, made: MadeVersion[] | null, before: number) {
-    this.runs.delete(key);
-    this.set(key, { ...this.get(key), running: false });
+  private async finish(key: string, ad: AdRef, made: MadeVersion[] | null, before: number, group?: Results) {
     const shown = await this.ended(ad, made, before).catch(() => null);
-    if (shown) this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'version', version: shown }] });
+    const messages = this.get(key).messages.slice();
+    if (group && (group.variations.length || group.pending.length || group.failed || group.versions.length > 1)) {
+      if (
+        shown &&
+        !group.versions.some((v) => v.id === shown.id) &&
+        !group.variations.some((v) => v.headVersionId === shown.id && v.name === shown.variation)
+      )
+        group.versions.push({ variation: ad.variation, ...shown });
+      messages.push(group);
+    } else if (shown) messages.push({ role: 'version', version: { variation: ad.variation, ...shown } });
+    this.runs.delete(key);
+    this.set(key, { ...this.get(key), messages, running: false });
     this.sendNext(key);
+  }
+
+  batchFinished(key: string, id: string, batch: VariationBatch) {
+    const chat = this.get(key);
+    const messages = chat.messages.map((m) => (m.role === 'results' && m.pending.includes(id) ? mergeBatch(m, batch) : m));
+    this.set(key, { ...chat, messages });
+  }
+
+  // Manual uploads and restores belong to the same conversation as chat edits.
+  recordVersion(adKey: string, ad: AdRef, version: MadeVersion) {
+    const id = this.currentId(adKey);
+    const key = adKey + '/' + id;
+    if (this.isGone(key)) return;
+    if (!this.list(adKey).length) this.services.store.set('chats.' + adKey, [{ id, title: ad.name, at: Date.now() }]);
+    const chat = this.get(key);
+    this.set(key, {
+      ...chat,
+      messages: [
+        ...chat.messages,
+        { role: 'version', version: { id: version.id, number: version.number, message: version.message, variation: ad.variation } },
+      ],
+    });
   }
 
   private sendNext(key: string) {
@@ -368,18 +422,6 @@ export class Chats {
     const request = { ...next.item.request, instructions: next.instructions(), session: this.get(key).sessions[next.item.request.agent] ?? null };
     void this.send(key, next.ad, request, next.before, next.item.shown);
   }
-}
-
-function versionIn(text: string): MadeVersion | null {
-  try {
-    const v = JSON.parse(text) as { id?: unknown; number?: unknown; message?: unknown };
-    if (typeof v.id === 'string' && typeof v.number === 'number') return { id: v.id, number: v.number, message: String(v.message ?? '') };
-  } catch {
-    // not JSON: read the fields below
-  }
-  const id = /"id"\s*:\s*"([^"]+)"/.exec(text)?.[1];
-  const number = /"number"\s*:\s*(\d+)/.exec(text)?.[1];
-  return id && number ? { id, number: Number(number), message: /"message"\s*:\s*"([^"]*)"/.exec(text)?.[1] ?? '' } : null;
 }
 
 export function useChats(chats: Chats): number {

@@ -1358,14 +1358,17 @@ test('retry preview fetches the older video without creating a paid render', asy
   expect(renders).toEqual([]);
 });
 
-test('large history searches and pages without changing the selected preview', async ({ page }) => {
+test('large history searches and scrolls without changing the selected preview', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&ad=1&large=1');
   const rows = page.locator('[data-version]');
   await expect(rows).toHaveCount(50);
-  await page.getByRole('button', { name: 'Next versions' }).click();
+  await expect(page.locator('[data-versions] .pager')).toHaveCount(0);
+  await page.getByRole('region', { name: 'versions' }).evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
   await expect(page.locator('[data-version="70"]')).toBeVisible();
-  await expect(rows).toHaveCount(50);
-  await expect(page.locator('[data-version="120"]')).toHaveCount(0);
+  await expect(rows).toHaveCount(100);
+  await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '120');
   await page.getByRole('button', { name: 'Search versions' }).click();
   await page.getByRole('searchbox', { name: 'Search versions' }).fill('Revision 19');
   await expect(rows).toHaveCount(1);

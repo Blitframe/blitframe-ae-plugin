@@ -221,7 +221,9 @@ export async function createCepServices(): Promise<Services> {
       },
       restoreVersion: (projectId, variation, versionId, message) =>
         connection.active.api.restoreVersion(projectId, variation, versionId, message, node.crypto.randomUUID()),
-      listVariations: async (projectId, signal) => (await connection.active.api.listVariations(projectId, signal)).items,
+      listVariations: (projectId, signal, query) => connection.active.api.listVariations(projectId, signal, query),
+      waitVariationBatch: (projectId, batchId, signal) => connection.active.api.waitVariationBatch(projectId, batchId, signal),
+      getVersion: (id, signal) => connection.active.api.getVersion(id, signal),
       listVersions: (projectId, variation, signal, query) =>
         connection.active.api.listVersions(projectId, variation, query?.before, signal, query?.q, query?.limit),
       usage: (signal) => connection.active.api.usage(signal),

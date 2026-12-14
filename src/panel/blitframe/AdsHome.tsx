@@ -1,3 +1,4 @@
+import { NoThumbnail } from './NoThumbnail';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Project } from '../../core/blitframe/types';
 import { ago } from '../../core/format';
@@ -98,14 +99,7 @@ export function AdsHome({
         data-ad-card={p.id}
       >
         <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(p)) }}>
-          {p.thumbnailUrl ? (
-            <img loading="lazy" decoding="async" src={p.thumbnailUrl} alt="" />
-          ) : (
-            <span className="no-thumb" data-no-thumb>
-              <Icon name="film" />
-              No thumbnail
-            </span>
-          )}
+          {p.thumbnailUrl ? <img loading="lazy" decoding="async" src={p.thumbnailUrl} alt="" /> : <NoThumbnail />}
           {inAfterEffects.has(p.id) && <span className="v-tag here">In After Effects</span>}
         </span>
         <div className="ad-row">

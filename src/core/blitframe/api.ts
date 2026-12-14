@@ -9,6 +9,7 @@ import type {
   Upload,
   Usage,
   Variation,
+  VariationBatch,
   Version,
   VersionExport,
   ZipImport,
@@ -119,8 +120,16 @@ export class BlitframeApi {
     return this.json('POST', '/projects/' + projectId + '/versions', { variation, restoreFromVersionId: versionId, message }, { idempotencyKey });
   }
 
-  listVariations(projectId: string, signal?: AbortSignal): Promise<Page<Variation>> {
-    return this.json('GET', '/projects/' + projectId + '/variations' + queryString({ limit: 100 }), undefined, { signal });
+  listVariations(
+    projectId: string,
+    signal?: AbortSignal,
+    query: { q?: string; after?: string | null; limit?: number } = {},
+  ): Promise<Page<Variation>> {
+    return this.json('GET', '/projects/' + projectId + '/variations' + queryString({ ...query, limit: query.limit ?? 20 }), undefined, { signal });
+  }
+
+  waitVariationBatch(projectId: string, batchId: string, signal?: AbortSignal): Promise<VariationBatch> {
+    return this.json('GET', '/projects/' + projectId + '/variations/batch/' + encodeURIComponent(batchId), undefined, { wait: 20, signal });
   }
 
   listVersions(projectId: string, variation: string, before?: string | null, signal?: AbortSignal, q?: string, limit = 50): Promise<Page<Version>> {

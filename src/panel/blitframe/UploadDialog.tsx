@@ -50,7 +50,8 @@ export function UploadDialog({
   if (openAd) {
     const link = comp && linkOf(comp);
     if (link) choices.push({ projectId: link.projectId, name: link.projectName, variation: link.variation });
-    if (link?.projectId !== openAd.projectId || link.variation !== openAd.variation) choices.push(openAd);
+    if (link?.projectId !== openAd.projectId) choices.push(openAd);
+    else if (link.variation !== openAd.variation) choices.unshift(openAd);
   }
   const idOf = (choice: AdRef) => choice.projectId + '/' + choice.variation;
   const target = selection ?? (choices.length ? idOf(choices[0]) : 'new');

@@ -29,6 +29,16 @@ export interface Variation {
   createdAt: string;
 }
 
+export interface VariationBatch {
+  id: string;
+  projectId: string;
+  sourceVersionId: string;
+  status: string;
+  total: number;
+  failed: number;
+  variations: { name: string; status: string; headVersionId: string | null }[];
+}
+
 export interface Version {
   id: string;
   projectId: string;
