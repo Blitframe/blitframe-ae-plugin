@@ -41,3 +41,27 @@ describe('agent detection', () => {
     expect(signedOut).toMatchObject({ found: true, signedIn: false, command: bundled, login: ['auth', 'login'] });
   });
 });
+it('prefers the newer executable regardless of whether it ships with the desktop app', async () => {
+  const saved = process.env.PATH;
+  try {
+    process.env.PATH = 'C:\\Programs';
+    const node = {
+      os: { platform: () => 'win32', homedir: () => 'C:/Users/p' },
+      path: path.win32,
+      fs: { existsSync: (name: string) => name.endsWith('.exe'), readdirSync: (name: string) => (name.endsWith('claude-code') ? ['v1'] : []) },
+      childProcess: {
+        execFile: (file: string, args: string[], _options: unknown, cb: (err: Error | null, out: string) => void) => {
+          if (file === 'powershell.exe') return cb(null, 'C:\\Desktop');
+          if (args[0] !== '--version') return cb(null, '');
+          const standalone = file.startsWith('C:\\Programs');
+          cb(null, file.endsWith('claude.exe') ? (standalone ? '2.1.99' : '2.1.101') : standalone ? '0.180.1' : '0.170.8');
+        },
+      },
+    } as unknown as NodeApis;
+    const agents = await detectAgents(node);
+    expect(agents.find((a) => a.id === 'claude')?.version).toBe('2.1.101');
+    expect(agents.find((a) => a.id === 'codex')?.version).toBe('0.180.1');
+  } finally {
+    process.env.PATH = saved;
+  }
+});

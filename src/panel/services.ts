@@ -21,7 +21,7 @@ import type { ProjectCheck, ProjectCheckFailure } from '../core/project/reader';
 import type { FetchProgress } from '../core/blitframe/fetch';
 import type { CompositionCheck } from '../core/blitframe/types';
 import type { FontFile, PublishProgress, PublishTarget, Published } from '../core/blitframe/publish';
-import type { LibraryFace, Page, Project, Render, Usage, Variation, Version } from '../core/blitframe/types';
+import type { LibraryFace, Page, Project, Render, Usage, Variation, VariationBatch, Version } from '../core/blitframe/types';
 import type { KeyValueStore } from '../core/store';
 
 // Everything the screens use, behind one object: in After Effects it is built from CEP and the panel's Node (platform/cep.ts), in a
@@ -77,7 +77,9 @@ export interface BlitframeService {
   deleteProject(projectId: string): Promise<void>;
   // A new newest version with the old one's files; nothing is lost.
   restoreVersion(projectId: string, variation: string, versionId: string, message: string): Promise<Version>;
-  listVariations(projectId: string, signal?: AbortSignal): Promise<Variation[]>;
+  listVariations(projectId: string, signal?: AbortSignal, query?: { q?: string; after?: string | null; limit?: number }): Promise<Page<Variation>>;
+  waitVariationBatch(projectId: string, batchId: string, signal?: AbortSignal): Promise<VariationBatch>;
+  getVersion(id: string, signal?: AbortSignal): Promise<Version>;
   listVersions(
     projectId: string,
     variation: string,
@@ -150,6 +152,8 @@ export interface Services {
   openFolder(path: string): void;
   openUrl(url: string): void;
   copyText(text: string): void;
+  supportEnvironment: string;
+  saveTranscript(text: string): boolean;
   theme(): { background: string; light: boolean };
   onThemeChange(fn: () => void): void;
   siteUrl: string;

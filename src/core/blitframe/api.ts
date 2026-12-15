@@ -9,6 +9,7 @@ import type {
   Upload,
   Usage,
   Variation,
+  VariationBatch,
   Version,
   VersionExport,
   ZipImport,
@@ -119,8 +120,16 @@ export class BlitframeApi {
     return this.json('POST', '/projects/' + projectId + '/versions', { variation, restoreFromVersionId: versionId, message }, { idempotencyKey });
   }
 
-  listVariations(projectId: string, signal?: AbortSignal): Promise<Page<Variation>> {
-    return this.json('GET', '/projects/' + projectId + '/variations' + queryString({ limit: 100 }), undefined, { signal });
+  listVariations(
+    projectId: string,
+    signal?: AbortSignal,
+    query: { q?: string; after?: string | null; limit?: number } = {},
+  ): Promise<Page<Variation>> {
+    return this.json('GET', '/projects/' + projectId + '/variations' + queryString({ ...query, limit: query.limit ?? 20 }), undefined, { signal });
+  }
+
+  waitVariationBatch(projectId: string, batchId: string, signal?: AbortSignal): Promise<VariationBatch> {
+    return this.json('GET', '/projects/' + projectId + '/variations/batch/' + encodeURIComponent(batchId), undefined, { wait: 20, signal });
   }
 
   listVersions(projectId: string, variation: string, before?: string | null, signal?: AbortSignal, q?: string, limit = 50): Promise<Page<Version>> {
@@ -133,6 +142,13 @@ export class BlitframeApi {
 
   getVersion(versionId: string, signal?: AbortSignal): Promise<Version> {
     return this.json('GET', '/versions/' + versionId, undefined, { signal });
+  }
+
+  async compositionUrl(versionId: string, signal?: AbortSignal): Promise<string> {
+    const response = await this.send('GET', '/versions/' + versionId + '/files/data.json', undefined, { signal });
+    const url = header(response, 'location');
+    if (!url || response.status < 300 || response.status >= 400) throw new Error('Composition download unavailable.');
+    return url;
   }
 
   async importPackage(

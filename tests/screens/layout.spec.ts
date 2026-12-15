@@ -15,6 +15,14 @@ const go = (selector: string) => async (page: Page) => {
   await page.locator(selector).click();
 };
 
+// Read a frame of the mock video before taking the screenshot.
+const previewFrame = async (page: Page) => {
+  await page.locator('[data-player-video]').evaluate(async (video: HTMLVideoElement) => {
+    await video.play();
+    video.pause();
+  });
+};
+
 const tickFirst = async (page: Page, n: number) => {
   for (let i = 0; i < n; i++) await page.locator('[data-comp] input[type="checkbox"]').nth(i).check();
 };
@@ -140,6 +148,42 @@ const SCREENS: Screen[] = [
       await page.locator('[data-chat-start]').waitFor({ timeout: 20_000 });
     },
   },
+  {
+    name: 'blitframe-variations',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=240',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.getByRole('button', { name: /^Variations/i }).click();
+      await page.locator('[data-variation="sunset"]').waitFor();
+      await page.locator('[data-variation="main"] img').waitFor({ state: 'attached', timeout: 20000 });
+      await previewFrame(page);
+    },
+  },
+  {
+    name: 'blitframe-variation-versions',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=10',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.getByRole('button', { name: /^Variations/i }).click();
+      await page.locator('[data-variation="sunset"] button').click();
+      await page.getByRole('button', { name: /^Versions/i }).click();
+      await page.locator('[data-version="25"].picked').waitFor();
+      await previewFrame(page);
+    },
+  },
+  {
+    name: 'blitframe-batch',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&batch=240',
+    normalOnly: true,
+    reach: async (page) => {
+      await page.locator('[data-chat-input]').fill('Make 240 variations.');
+      await page.locator('[data-chat-send]').click();
+      await page.getByRole('button', { name: 'Select look-004 in Variations' }).click();
+      await page.locator('[data-variation="look-004"].picked').waitFor();
+      await page.locator('[data-variation="look-004"] img').waitFor({ state: 'attached', timeout: 20000 });
+      await previewFrame(page);
+    },
+  },
   { name: 'blitframe-linked', state: 'blitframe&tab=blitframe&linked=1&ad=1' },
   {
     name: 'blitframe-versions-failed',
@@ -227,14 +271,14 @@ const SCREENS: Screen[] = [
     },
   },
   {
-    name: 'blitframe-chat-queue',
+    name: 'blitframe-chat-correction',
     state: 'blitframe&tab=blitframe&agents=ready&ad=1&turnMs=60000',
     reach: async (page) => {
       await page.locator('[data-chat-input]').fill('Make it winter');
       await page.locator('[data-chat-send]').click();
       await page.locator('[data-chat-input]').fill('And make the logo bigger');
       await page.locator('[data-chat-send]').click();
-      await page.locator('[data-chat-queue]').waitFor();
+      await page.locator('[data-chat-msg="user"]').nth(1).waitFor();
     },
   },
   { name: 'blitframe-chat-picker', state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1', reach: go('[data-chat-agent]') },
@@ -480,6 +524,8 @@ function inspect(): Problem[] {
 
   for (const el of all.filter((e) => e.tagName === 'BUTTON')) {
     const b = el as HTMLElement;
+    if (b.matches('[data-pick-agent]') && b.scrollWidth > b.clientWidth + 1)
+      problems.push({ kind: 'plan text overflows agent button', what: describe(el) });
     if (b.scrollHeight > b.clientHeight + 2 && getComputedStyle(b).height !== 'auto')
       problems.push({ kind: 'button text wraps out', what: describe(el) });
   }

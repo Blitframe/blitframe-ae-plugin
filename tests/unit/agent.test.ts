@@ -7,7 +7,7 @@ const request: RunRequest = {
   prompt: 'Make the can red',
   instructions: 'Work on Summer Sale',
   session: null,
-  model: 'opus',
+  model: 'claude-opus-5-5',
   effort: 'high',
   folder: 'C:/Work',
   mcpUrl: 'http://127.0.0.1:5000/relay-secret',

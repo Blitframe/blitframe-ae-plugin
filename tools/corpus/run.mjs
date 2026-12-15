@@ -1,10 +1,12 @@
 import fs from 'node:fs';
+import { winter } from './winter.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
 // The round-trip corpus, run by hand on a machine with After Effects and the development build installed (npm run build). Each case is a
 // project folder holding data.json; the cases file lists one folder per line.
 //
+//   npm run corpus -- winter <before/data.json> <after/data.json>   check the existing Winter template after appending VIbex Deluxe
 //   npm run corpus -- run <cases.txt> <out>                 imports each case into a fresh project and exports it to <out>/<name>
 //   npm run corpus -- compare <cases.txt> <baseline> <out>  every exported file byte for byte against an earlier run
 //   npm run corpus -- gradients <cases.txt> <out>           each gradient's end colours and opacities, case vs export
@@ -275,6 +277,7 @@ function roundtrip(casesFile, out) {
 }
 
 const commands = {
+  winter: () => winter(args[0], args[1]),
   run: () => run(args[0], args[1]),
   compare: () => compare(args[0], args[1], args[2]),
   gradients: () => gradients(args[0], args[1]),

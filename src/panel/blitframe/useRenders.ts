@@ -98,6 +98,9 @@ export function useRenders(projectId: string | null, tick: number, versions: Ver
   const list = recent && extra ? [...extra.list, ...recent] : recent;
 
   return {
+    hasOlder: !!state?.more,
+    posterById: (id: string) =>
+      list?.find((r) => r.versionId === id && r.status === 'succeeded' && r.format !== 'frames' && r.output?.posterUrl)?.output?.posterUrl ?? null,
     loaded: (id: string) => !needsLookup(id) || (extra?.versionId === id && !extra.error),
     previewError: extra?.error,
     retryPreview: () => {

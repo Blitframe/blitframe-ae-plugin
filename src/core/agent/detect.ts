@@ -11,6 +11,7 @@ export interface AgentInfo {
   installUrl: string;
   // The program the chat runs, when found.
   command: string | null;
+  version?: string;
   // What signs the program in, run in a terminal.
   login: string[];
 }
@@ -149,7 +150,7 @@ async function bundled(node: Pick<NodeApis, 'childProcess' | 'os' | 'fs' | 'path
 async function findCommand(
   node: Pick<NodeApis, 'childProcess' | 'os' | 'fs' | 'path'>,
   command: string,
-): Promise<{ found: boolean; command: string | null }> {
+): Promise<{ found: boolean; command: string | null; version?: string }> {
   const windows = node.os.platform() === 'win32';
   const listed = windows ? onPath(node, command) : await run(node, 'which', ['-a', command]);
   const candidates = (listed ?? '')
@@ -169,7 +170,7 @@ async function findCommand(
     .filter((file) => file && node.fs.existsSync(file));
   let best: string | null = null;
   let bestVersion: number[] = [];
-  for (const file of candidates) {
+  for (const file of new Set(candidates)) {
     const version = versionOf(await run(node, file, ['--version']));
     if (!version.length) continue;
     if (!best || newer(version, bestVersion)) {
@@ -177,16 +178,16 @@ async function findCommand(
       bestVersion = version;
     }
   }
-  return { found: !!listed?.trim() || candidates.length > 0, command: best };
+  return { found: !!listed?.trim() || candidates.length > 0, command: best, version: bestVersion.join('.') };
 }
 
 // The AI agents a person can chat with in the Blitframe tab: whether each command line is installed and signed in on this computer.
 export async function detectAgents(node: Pick<NodeApis, 'childProcess' | 'os' | 'fs' | 'path'>): Promise<AgentInfo[]> {
   return Promise.all(
     AGENTS.map(async (a) => {
-      const { found, command } = await findCommand(node, a.command);
+      const { found, command, version } = await findCommand(node, a.command);
       const signedIn = !!command && a.status.length > 0 && (await run(node, command, a.status)) !== null;
-      return { id: a.id, name: a.name, plan: a.plan, found, signedIn, installUrl: a.installUrl, command, login: a.login };
+      return { id: a.id, name: a.name, plan: a.plan, found, signedIn, version, installUrl: a.installUrl, command, login: a.login };
     }),
   );
 }

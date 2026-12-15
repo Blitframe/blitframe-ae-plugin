@@ -228,6 +228,8 @@ describe('Blitframe API', () => {
     const before = 'older+/=';
     await api.listProjects({ q, exact: true, limit: 20, before });
     await api.listFonts(q, before);
+    expect((await api.listVariations('p1', undefined, { q, after: before })).next).toBe('more');
+    await api.waitVariationBatch('p1', 'batch1');
     await api.listVersions('p1', 'main', before, undefined, q);
     await api.listRenders('p1', undefined, 'v1', before);
     expect(
@@ -238,6 +240,8 @@ describe('Blitframe API', () => {
     ).toEqual([
       ['/v1/projects', { q, exact: 'true', limit: '20', before }],
       ['/v1/fonts', { q, after: before, limit: '50' }],
+      ['/v1/projects/p1/variations', { q, after: before, limit: '20' }],
+      ['/v1/projects/p1/variations/batch/batch1', {}],
       ['/v1/projects/p1/versions', { variation: 'main', before, q, limit: '50' }],
       ['/v1/renders', { projectId: 'p1', versionId: 'v1', before, limit: '100' }],
     ]);

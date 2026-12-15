@@ -52,6 +52,7 @@ export class History {
   // An unsaved project's composition ids repeat in the next unsaved project, so its records are kept only while the panel is open.
   private sessionExports = new Map<string, ExportRecord>();
   private sessionLinks = new Map<string, Map<number, BlitframeLink>>();
+  private observed?: { documentId: string; key: string };
 
   constructor(private readonly store: KeyValueStore) {}
 
@@ -111,16 +112,30 @@ export class History {
     };
   }
 
-  // Promote links only for the same live document, once, when it first acquires a path.
+  // Composition ids survive Save As but repeat in unrelated projects. Only follow
+  // a path change while AE still reports the same live document.
   observeProject<T extends ProjectRef>(project: T): T {
-    if (project.projectFolder && project.documentId) {
-      const unsaved = projectKey({ ...project, projectFolder: null });
-      const pending = this.sessionLinks.get(unsaved);
-      if (pending) {
-        this.sessionLinks.delete(unsaved);
-        this.saveLinks(project, pending);
-      }
+    const prior = this.observed;
+    const key = projectKey(project);
+    this.observed = project.documentId ? { documentId: project.documentId, key } : undefined;
+    if (!project.documentId || !project.projectFolder) return project;
+    const unsaved = projectKey({ ...project, projectFolder: null });
+    const source = prior?.documentId === project.documentId ? prior.key : unsaved;
+    if (source === key || (source === unsaved && !this.sessionLinks.has(unsaved))) return project;
+
+    const changes = new Map<number, BlitframeLink | null>();
+    const saved = this.store.get<Record<string, BlitframeLink>>('links', {});
+    // Save As may have overwritten a project that previously had its own links.
+    for (const id of this.sessionLinks.get(key)?.keys() ?? []) changes.set(id, null);
+    for (const k of Object.keys(saved)) {
+      if (k.slice(0, k.lastIndexOf('#')) === key) changes.set(Number(k.slice(k.lastIndexOf('#') + 1)), null);
     }
+    for (const [k, link] of Object.entries(saved)) {
+      if (k.slice(0, k.lastIndexOf('#')) === source) changes.set(Number(k.slice(k.lastIndexOf('#') + 1)), link);
+    }
+    for (const [id, link] of this.sessionLinks.get(source) ?? []) changes.set(id, link);
+    if (source === unsaved) this.sessionLinks.delete(unsaved);
+    if (changes.size) this.saveLinks(project, changes);
     return project;
   }
 

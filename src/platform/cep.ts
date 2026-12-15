@@ -1,3 +1,4 @@
+import { CompositionCache } from '../core/blitframe/compositionCache';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import CSInterface, { SystemPath } from './cep/csinterface';
 import type {
@@ -28,7 +29,8 @@ import { checkForUpdate } from '../core/update';
 import { detectAgents } from '../core/agent/detect';
 import { startRelay } from '../core/agent/relay';
 import { uploadFile } from '../core/blitframe/transfer';
-import { claudeModels, codexModels, openTerminal, runAgent, type RunHandle } from '../core/agent/run';
+import { discoverModels } from '../core/agent/models';
+import { openTerminal, runAgent, type RunHandle } from '../core/agent/run';
 import type { NodeApis, ZipModules } from '../core/node';
 import { readProject } from '../core/project/reader';
 import { localStore } from '../core/store';
@@ -190,10 +192,26 @@ export async function createCepServices(): Promise<Services> {
     node,
   });
 
+  const workspaceOf = () => (connection.current.status === 'signedIn' ? connection.current.identity.workspaceId : null);
+  const compositionCache = () => new CompositionCache(node, stateFolder, connection.active.service.apiBase + '/' + workspaceOf());
+  const catalogs = new WeakMap<import('../core/agent/detect').AgentInfo, ReturnType<typeof discoverModels>>();
   return {
     kind: 'cep',
     version,
     development: !release,
+    supportEnvironment: ['Blitframe ' + version, 'After Effects ' + hostVersion, node.os.platform() + ' ' + node.os.release()].join(' · '),
+    saveTranscript(text) {
+      const result = (window as any).cep.fs.showSaveDialogEx(
+        'Export chat for support',
+        node.path.join(node.os.homedir(), 'Desktop'),
+        ['txt'],
+        'Blitframe chat.txt',
+      );
+      const path = result.data;
+      if (result.err || !path) return false;
+      node.fs.writeFileSync(fromDialog(String(path)), text, { encoding: 'utf8', mode: 0o600 });
+      return true;
+    },
     host,
     onImportProgress: (fn) =>
       cs.addEventListener(extensionId + '.importProgress', (ev: { data: unknown }) => {
@@ -221,7 +239,9 @@ export async function createCepServices(): Promise<Services> {
       },
       restoreVersion: (projectId, variation, versionId, message) =>
         connection.active.api.restoreVersion(projectId, variation, versionId, message, node.crypto.randomUUID()),
-      listVariations: async (projectId, signal) => (await connection.active.api.listVariations(projectId, signal)).items,
+      listVariations: (projectId, signal, query) => connection.active.api.listVariations(projectId, signal, query),
+      waitVariationBatch: (projectId, batchId, signal) => connection.active.api.waitVariationBatch(projectId, batchId, signal),
+      getVersion: (id, signal) => connection.active.api.getVersion(id, signal),
       listVersions: (projectId, variation, signal, query) =>
         connection.active.api.listVersions(projectId, variation, query?.before, signal, query?.q, query?.limit),
       usage: (signal) => connection.active.api.usage(signal),
@@ -229,8 +249,16 @@ export async function createCepServices(): Promise<Services> {
       render: (versionId) => connection.active.api.createRender(versionId, node.crypto.randomUUID()),
       waitRender: (renderId, signal) => connection.active.api.getRender(renderId, 20, signal),
       check: (jsonPath, fonts, signal) => checkComposition({ node, api: connection.active.api }, jsonPath, fonts, signal),
-      publish: (jsonPath, target, options) => publish({ node, zip, http, api: connection.active.api }, jsonPath, target, options),
-      fetch: (versionId, target, options) => fetchVersion({ node, zip, api: connection.active.api }, versionId, target, options),
+      publish: (jsonPath, target, options) => {
+        const cache = compositionCache();
+        return publish({ node, zip, http, api: connection.active.api, remember: (file) => cache.remember(file) }, jsonPath, target, options);
+      },
+      fetch: async (versionId, target, options) => {
+        const cache = compositionCache();
+        const folder = await fetchVersion({ node, zip, api: connection.active.api }, versionId, target, options);
+        await cache.remember(node.path.join(folder, 'data.json'));
+        return folder;
+      },
       projectUrl: (projectId) => projectUrl(connection.active.service, projectId),
       get consoleUrl() {
         return connection.active.service.consoleBase;
@@ -298,13 +326,23 @@ export async function createCepServices(): Promise<Services> {
     helpUrl: HELP_URL,
     agents: () => detectAgents(node),
     agentSignIn: (agent) => agent.command && openTerminal(node, agent.command, agent.login),
-    agentModels: async (agent) => (agent.id === 'codex' && agent.command ? codexModels(node, agent.command) : claudeModels()),
+    agentModels: (agent) => {
+      const cached = catalogs.get(agent);
+      if (cached) return cached;
+      const result = discoverModels(node, agent).then((items) => {
+        if (!items.length) catalogs.delete(agent);
+        return items;
+      });
+      catalogs.set(agent, result);
+      return result;
+    },
     runAgent: (request, onEvent) => {
       let cancelled = false;
       let inner: RunHandle | null = null;
-      const workspaceOf = () => (connection.current.status === 'signedIn' ? connection.current.identity.workspaceId : null);
+      const controller = new AbortController();
       const workspace = workspaceOf();
       const session = connection.active;
+      const cache = compositionCache();
       const done = (async () => {
         const relay = await startRelay(
           node,
@@ -318,8 +356,32 @@ export async function createCepServices(): Promise<Services> {
         );
         try {
           if (cancelled) return;
-          inner = runAgent(node, { ...request, mcpUrl: relay.url }, onEvent);
-          await inner.done;
+          const started = Date.now();
+          const copy = request.base ? await cache.workingCopy(session.api, request.base, controller.signal).catch(() => undefined) : undefined;
+          try {
+            if (cancelled) return;
+            if (connection.active !== session || workspaceOf() !== workspace)
+              throw new Error('The workspace changed. Return to the original workspace to send this message.');
+            if (request.base)
+              onEvent({ kind: 'workingCopy', source: copy ? (copy.hit ? 'cache' : 'download') : 'unavailable', ms: Date.now() - started });
+            const instructions =
+              request.instructions +
+              (request.base
+                ? '\nThe latest version for this variation when the turn began was ' +
+                  request.base.id +
+                  '. Use this as expectedHeadVersionId for the first edit. On a conflict, re-read the latest version.'
+                : '') +
+              (copy
+                ? '\nVerified working file for this version only: ' +
+                  JSON.stringify(copy.file) +
+                  '. Edit and upload that file directly for structural changes. Do not download it again.'
+                : '');
+            const prompt = request.agent === 'codex' && request.session ? instructions + '\n\n' + request.prompt : request.prompt;
+            inner = runAgent(node, { ...request, instructions, prompt, mcpUrl: relay.url }, onEvent);
+            await inner.done;
+          } finally {
+            await copy?.close();
+          }
         } finally {
           relay.close();
         }
@@ -329,6 +391,7 @@ export async function createCepServices(): Promise<Services> {
         steer: (text) => inner?.steer?.(text) ?? false,
         cancel: () => {
           cancelled = true;
+          controller.abort();
           inner?.cancel();
         },
       };
