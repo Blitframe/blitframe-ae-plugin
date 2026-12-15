@@ -245,14 +245,14 @@ export function addTextLayer(comp: CompItem, layerData: Lottie, logger: ImportLo
     }
   }
 
-  if (textDocData.tr) textDocument.tracking = textDocData.tr;
+  textDocument.tracking = textDocData.tr || 0;
 
   if (textDocData.lh) {
     textDocument.leading = textDocData.lh;
     textDocument.autoLeading = false;
   }
 
-  if (textDocData.ls) textDocument.baselineShift = textDocData.ls;
+  textDocument.baselineShift = textDocData.ls || 0;
 
   if (textDocData.ca !== undefined && typeof FontCapsOption !== 'undefined') {
     try {
@@ -278,8 +278,10 @@ export function addTextLayer(comp: CompItem, layerData: Lottie, logger: ImportLo
   if (textDocData.sc) {
     textDocument.applyStroke = true;
     textDocument.strokeColor = textDocData.sc;
-    if (textDocData.sw) textDocument.strokeWidth = textDocData.sw;
+    if (textDocData.sw !== undefined) textDocument.strokeWidth = Math.max(textDocData.sw, 0.01);
     textDocument.strokeOverFill = textDocData.of === true;
+  } else {
+    textDocument.applyStroke = false;
   }
 
   if (textDocData.sz && textDocData.ps && textDocData.ps.length === 2) {

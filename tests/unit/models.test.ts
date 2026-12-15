@@ -1,21 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { claudeCatalog, codexCatalog, discoverModels } from '../../src/core/agent/models';
+import { claudeCatalog, claudeDiscovery, codexCatalog, discoverModels } from '../../src/core/agent/models';
 import { agentArgs, parseLine } from '../../src/core/agent/run';
 import { supportText } from '../../src/panel/blitframe/support';
 import { node } from './support';
 
 describe('explicit models', () => {
-  it('uses resolved versions, drops aliases without IDs, legacy duplicates and automatic choices', () => {
+  it('offers only Opus 5.5 or later and Fable, by resolved version', () => {
     const rows = claudeCatalog([
       { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-4-6' },
       { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-10', supportedEffortLevels: ['high'] },
       { value: 'claude-opus-5-9', displayName: 'Opus 5.9' },
-      { value: 'fable', displayName: 'Fable' },
+      { value: 'fable', displayName: 'Fable', resolvedModel: 'claude-fable-5-2' },
+      { value: 'claude-fable-5-1', displayName: 'Fable 5.1' },
       { value: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5' },
       { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5' },
     ]);
-    expect(rows.map((r) => r.name)).toEqual(['Opus 5.10', 'Haiku 4.5', 'Sonnet 5.5']);
+    expect(rows.map((r) => r.name)).toEqual(['Opus 5.10', 'Fable 5.2']);
     expect(rows[0]).toMatchObject({ family: 'opus', id: 'claude-opus-5-10', efforts: ['high'] });
+  });
+  it('drops older Opus releases and aliases without IDs', () => {
+    const ids = (values: string[]) => claudeCatalog(values.map((value) => ({ value, displayName: value }))).map((m) => m.id);
+    expect(ids(['opus', 'fable', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-4', 'claude-opus-4-5-20251101'])).toEqual([]);
+    expect(ids(['claude-opus-5-5'])).toEqual(['claude-opus-5-5']);
+    expect(ids(['claude-opus-6'])).toEqual(['claude-opus-6']);
+  });
+  it('tells an outdated Claude CLI from one that gave no list', () => {
+    const old = claudeDiscovery([
+      { value: 'default', displayName: 'Default (recommended)', description: 'Opus 4.6 · Most capable for complex work' },
+      { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 4.6 · Best for everyday tasks' },
+      { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+      { value: 'opus', displayName: 'opus', description: 'Custom model' },
+    ]);
+    expect(old).toEqual({ models: [], outdated: true });
+    expect(claudeDiscovery([])).toEqual({ models: [], outdated: false });
+    expect(claudeDiscovery([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }]).outdated).toBe(false);
   });
   it('keeps one version per visible Codex family', () => {
     const entries = ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.10-astra', 'gpt-6.3-sol', 'default'].map((slug) => ({
@@ -58,7 +76,7 @@ describe('explicit models', () => {
         installUrl: '',
         login: [],
       }),
-    ).toEqual([]);
+    ).toEqual({ models: [], outdated: false });
   });
 });
 it('exports reviewable messages without session, tool payload, paths, signed links or secrets', () => {

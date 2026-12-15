@@ -3,7 +3,7 @@ import type { ConnectionState } from '../core/auth/session';
 import type { Identity } from '../core/auth/oidc';
 import type { ExportProgress, ExportResult, FontsQuestion } from '../core/exporter/session';
 import type { Finding } from '../core/findings';
-import { claudeCatalog, codexCatalog } from '../core/agent/models';
+import { claudeDiscovery, codexCatalog } from '../core/agent/models';
 import { History } from '../core/history';
 import type { Project, Render, VariationBatch, Version } from '../core/blitframe/types';
 import { ApiError } from '../core/blitframe/api';
@@ -953,7 +953,6 @@ export function createMockServices(params: URLSearchParams): Services {
     copyText,
     theme: () => (light ? { background: 'rgb(232,232,232)', light: true } : { background: 'rgb(35,35,35)', light: false }),
     onThemeChange: () => undefined,
-    siteUrl: 'https://blitframe.com',
     helpUrl: 'https://blitframe.com/docs/after-effects',
     agentSignIn: () => undefined,
     agents: async () => {
@@ -995,16 +994,16 @@ export function createMockServices(params: URLSearchParams): Services {
     },
     agentModels: async (agent) =>
       params.has('noModels')
-        ? []
+        ? { models: [], outdated: false }
         : agent.id === 'claude'
-          ? claudeCatalog(
-              ['opus-5-5', 'fable-5-2', 'sonnet-5-5', 'haiku-5-5', 'opus-4-6'].map((id) => ({
+          ? claudeDiscovery(
+              (params.has('oldClaude') ? ['opus-4-6', 'sonnet-4-6'] : ['opus-5-5', 'fable-5-2', 'sonnet-5-5', 'haiku-5-5', 'opus-4-6']).map((id) => ({
                 value: 'claude-' + id,
                 displayName: id,
                 supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
               })),
             )
-          : codexCatalog([{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }]),
+          : { models: codexCatalog([{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }]), outdated: false },
     // A chat turn through Blitframe's MCP tools: read the version, make a new one, answer.
     runAgent: (request, report) => {
       let cancelled = false;

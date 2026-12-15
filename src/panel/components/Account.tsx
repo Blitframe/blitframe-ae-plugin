@@ -110,7 +110,7 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
                 Switch workspace
               </button>
               <button role="menuitem" onClick={run(() => services.openUrl(services.blitframe.consoleUrl))}>
-                Open Blitframe <Icon name="external" />
+                Go to Account <Icon name="external" />
               </button>
               <hr />
             </>
@@ -126,11 +126,8 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           <button role="menuitem" onClick={run(() => services.openUrl(services.helpUrl))} data-help>
             Help <Icon name="external" />
           </button>
-          <button role="menuitem" onClick={run(() => services.openUrl(services.siteUrl))} data-site>
-            blitframe.com <Icon name="external" />
-          </button>
           <button role="menuitem" disabled>
-            Blitframe for After Effects
+            Version
             <span className="version">
               {services.version}
               {services.development ? ' dev' : ''}

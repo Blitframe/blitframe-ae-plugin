@@ -1,6 +1,7 @@
 import type { UpdateInfo } from '../core/update';
 import type { AgentInfo } from '../core/agent/detect';
-import type { AgentEvent, AgentModel, RunHandle, RunRequest } from '../core/agent/run';
+import type { ModelDiscovery } from '../core/agent/models';
+import type { AgentEvent, RunHandle, RunRequest } from '../core/agent/run';
 import { createContext, useContext } from 'react';
 import type {
   CompositionInfo,
@@ -156,12 +157,11 @@ export interface Services {
   saveTranscript(text: string): boolean;
   theme(): { background: string; light: boolean };
   onThemeChange(fn: () => void): void;
-  siteUrl: string;
   helpUrl: string;
   checkUpdate(): Promise<UpdateInfo | null>;
   agents(): Promise<AgentInfo[]>;
   agentSignIn(agent: AgentInfo): void;
-  agentModels(agent: AgentInfo): Promise<AgentModel[]>;
+  agentModels(agent: AgentInfo): Promise<ModelDiscovery>;
   // Runs one chat turn with the agent, serving it the tools for as long as the turn lasts.
   runAgent(request: Omit<RunRequest, 'mcpUrl'>, onEvent: (e: AgentEvent) => void): RunHandle;
   // Development builds only: raw ExtendScript for the corpus runner (devJobs.ts).

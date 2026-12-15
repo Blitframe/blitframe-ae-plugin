@@ -1,0 +1,58 @@
+import { describe, it, expect } from 'vitest';
+import { memoryStore } from '../../src/core/store';
+import { Chats, type Message } from '../../src/panel/blitframe/chats';
+import type { AgentEvent } from '../../src/core/agent/run';
+import type { Services } from '../../src/panel/services';
+
+const key = 'w-1/p-1/main/c1';
+const ad = { projectId: 'p-1', name: 'Sale', variation: 'main' };
+const raw =
+  "There's an issue with the selected model (fable). It may not exist or you may not have access to it. Run --model to pick a different model.";
+const unavailable = 'This model is unavailable. Check your account access or update the app, then choose another model to retry.';
+
+const open = (messages: Message[], events: AgentEvent[] = []) => {
+  const services = {
+    store: memoryStore({ ['chat.' + key]: { messages, sessions: { claude: 's-1' } } }),
+    connection: { current: { status: 'signedIn', identity: { workspaceId: 'w-1' } } },
+    runAgent: (_request: unknown, onEvent: (e: AgentEvent) => void) => {
+      events.forEach(onEvent);
+      return { done: Promise.resolve(), cancel: () => undefined };
+    },
+  } as unknown as Services;
+  return new Chats(services, () => Promise.resolve(null));
+};
+
+describe('saved chats', () => {
+  it('opens without the model errors of an earlier session', () => {
+    const chat = open([
+      { role: 'user', text: 'Make it blue' },
+      { role: 'agent', text: raw },
+      { role: 'error', text: raw },
+      { role: 'user', text: 'Try again' },
+      { role: 'error', text: unavailable },
+    ]).get(key);
+    expect(chat.messages.map((m) => m.role)).toEqual(['user', 'user']);
+    expect(chat.sessions).toEqual({ claude: 's-1' });
+  });
+
+  it('keeps other errors and replies that mention a model', () => {
+    const messages: Message[] = [
+      { role: 'user', text: 'Show the product' },
+      { role: 'agent', text: 'The selected model car is not available in red.' },
+      { role: 'error', text: 'The agent stopped with code 1.' },
+    ];
+    expect(open(messages).get(key).messages).toEqual(messages);
+  });
+
+  it('shows the error again when the model still fails', async () => {
+    const chats = open([{ role: 'error', text: raw }], [{ kind: 'error', message: unavailable }]);
+    expect(chats.get(key).messages).toEqual([]);
+    await chats.send(
+      key,
+      ad,
+      { command: 'claude', agent: 'claude', prompt: 'Hi', instructions: '', session: null, model: 'fable', effort: '', folder: '' },
+      () => Promise.resolve(undefined),
+    );
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
+  });
+});

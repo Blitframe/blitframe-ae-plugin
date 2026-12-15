@@ -1893,14 +1893,6 @@ main {
 .upload-dialog input[type='search'] {
   flex: none;
 }
-.upload-dialog .pager {
-  padding: 0;
-}
-@media (max-height: 400px) {
-  .upload-dialog .pager button {
-    height: 22px;
-  }
-}
 .home-empty {
   flex: 1;
   display: flex;
@@ -2282,11 +2274,6 @@ button.ad-name:hover:not(:disabled) {
   min-height: 60px;
   overflow-y: auto;
 }
-.upload-comps button.upload-nested {
-  white-space: normal;
-  text-align: left;
-  text-decoration: underline;
-}
 @media (max-width: 350px) {
   .home-empty .home-actions {
     width: 100%;
@@ -2301,7 +2288,7 @@ button.ad-name:hover:not(:disabled) {
   .upload-dialog {
     padding: 10px;
   }
-  .upload-comps button:not(.upload-nested) {
+  .upload-dialog .upload-comps button {
     flex-direction: column;
     gap: 2px;
   }

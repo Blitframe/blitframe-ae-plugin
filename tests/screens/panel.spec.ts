@@ -991,11 +991,9 @@ test('project footage can be previewed, selected and reviewed before attaching a
   await expect(page.locator('.chat-file-thumb img')).toBeVisible();
 });
 
-test('the upload dialog lists the ads, not the compositions used inside them', async ({ page }) => {
+test('the upload dialog lists every composition, including those used inside others', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready&ad=1', { width: 1100, height: 700 });
   await page.locator('[data-versions-upload]').click();
-  await expect(page.locator('[data-upload-comp]')).toHaveCount(4);
-  await page.locator('[data-upload-nested]').click();
   await expect(page.locator('[data-upload-comp]')).toHaveCount(5);
 });
 
@@ -1454,14 +1452,13 @@ test('large export lists keep selections and search across pages', async ({ page
   await expect(page.locator('[data-comp]')).toHaveCount(50);
 });
 
-test('large local composition picker filters all pages without accidentally sending a hidden selection', async ({ page }) => {
+test('large local composition picker lists everything and never sends a selection the search hides', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&many=1', { width: 360, height: 640 });
   await page.locator('[data-home-upload]').click();
   const dialog = page.locator('[data-upload-dialog]');
-  await expect(dialog.locator('[data-upload-comp]')).toHaveCount(50);
-  await dialog.getByRole('button', { name: 'Next local compositions' }).click();
-  await expect(dialog.locator('[data-upload-comp]')).toHaveCount(10);
-  await expect(dialog.locator('[data-upload-send]')).toBeDisabled();
+  await expect(dialog.locator('[data-upload-comp]')).toHaveCount(60);
+  await expect(dialog.locator('.pager')).toHaveCount(0);
+  await expect(dialog.locator('[data-upload-send]')).toBeEnabled();
   const search = dialog.getByRole('searchbox');
   await search.fill('v60');
   await expect(dialog.locator('[data-upload-comp]')).toHaveCount(1);
@@ -1477,7 +1474,7 @@ test('first use requires a specific model and keeps a draft until one is chosen'
   await input.fill('Keep this request');
   await expect(page.locator('[data-chat-send]')).toBeDisabled();
   await input.press('Enter');
-  await expect(page.locator('[data-pick-model]')).toHaveText(['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5', 'Haiku 5.5']);
+  await expect(page.locator('[data-pick-model]')).toHaveText(['Opus 5.5', 'Fable 5.2']);
   await expect(input).toHaveValue('Keep this request');
   await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
   await page.locator('[data-pick-model="claude-fable-5-2"]').click();
@@ -1493,6 +1490,15 @@ test('model discovery failure stays retryable and cannot send with a default', a
   await page.locator('[data-chat-input]').fill('Test');
   await page.locator('[data-chat-agent]').click();
   await page.locator('[data-retry-models]').click();
+  await expect(page.locator('[data-retry-models]')).toBeVisible();
+  await expect(page.locator('[data-chat-send]')).toBeDisabled();
+});
+test('an outdated Claude says to update and cannot send', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&oldClaude=1');
+  await expect(page.locator('[data-chat-agent]')).toHaveText('Update Claude');
+  await page.locator('[data-chat-input]').fill('Test');
+  await page.locator('[data-chat-agent]').click();
+  await expect(page.locator('[data-chat-picker] [role="alert"]')).toContainText('claude update');
   await expect(page.locator('[data-retry-models]')).toBeVisible();
   await expect(page.locator('[data-chat-send]')).toBeDisabled();
 });

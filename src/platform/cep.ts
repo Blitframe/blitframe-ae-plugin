@@ -39,7 +39,6 @@ import type { HostApi, Services } from '../panel/services';
 import { copyText } from './clipboard';
 import { readProjectItems } from './compositions';
 
-const SITE_URL = 'https://blitframe.com';
 const HELP_URL = 'https://blitframe.com/docs/after-effects';
 
 // U+2028 and U+2029 are valid in JSON strings but end a string literal in ExtendScript's ES3 parser.
@@ -322,16 +321,15 @@ export async function createCepServices(): Promise<Services> {
       };
     },
     onThemeChange: (fn) => cs.addEventListener('com.adobe.csxs.events.ThemeColorChanged', fn),
-    siteUrl: SITE_URL,
     helpUrl: HELP_URL,
     agents: () => detectAgents(node),
     agentSignIn: (agent) => agent.command && openTerminal(node, agent.command, agent.login),
     agentModels: (agent) => {
       const cached = catalogs.get(agent);
       if (cached) return cached;
-      const result = discoverModels(node, agent).then((items) => {
-        if (!items.length) catalogs.delete(agent);
-        return items;
+      const result = discoverModels(node, agent).then((found) => {
+        if (!found.models.length) catalogs.delete(agent);
+        return found;
       });
       catalogs.set(agent, result);
       return result;

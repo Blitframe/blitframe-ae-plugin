@@ -2,8 +2,6 @@ import type { ChildProcess } from 'child_process';
 import type { NodeApis } from '../node';
 import { agentEnv, type AgentId } from './detect';
 
-export type { AgentModel } from './models';
-
 export interface RunRequest {
   command: string;
   agent: AgentId;
@@ -143,6 +141,9 @@ function isResult(line: string): boolean {
   }
 }
 
+export const isModelError = (text: string) =>
+  /selected model|model.{0,100}(?:not supported|not available|unavailable|not found|does not exist|do not have access)|model_not_found/i.test(text);
+
 const shortName = (name: string) => (name.startsWith('mcp__' + SERVER + '__') ? name.slice(SERVER.length + 7) : name);
 
 function friendlyError(message: unknown): string {
@@ -189,11 +190,7 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
     if (e.kind === 'error') {
       if (failed) return;
       failed = true;
-      if (
-        /selected model|model.{0,100}(?:not supported|not available|unavailable|not found|does not exist|do not have access)|model_not_found/i.test(
-          e.message,
-        )
-      )
+      if (isModelError(e.message))
         e = { kind: 'error', message: 'This model is unavailable. Check your account access or update the app, then choose another model to retry.' };
     }
     onEvent(e);
