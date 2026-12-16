@@ -1,6 +1,7 @@
 import type { AeLayer, ImportLogger, Lottie } from './types';
+import { applyLottieEasing } from './easing';
 import { applyPathProperty, applyProperty } from './properties';
-import { fmtValue } from './utils';
+import { fmtValue, separateCoincidentKeys } from './utils';
 
 // masksProperties[] onto a layer's mask group, in the order AE needs: path, then opacity, expansion and feather, then mode, then
 // inverted. A mode set before the path can be silently reset (CEP_GOTCHAS.md #5).
@@ -36,18 +37,23 @@ export function applyMasks(aeLayer: AeLayer, masksProperties: Lottie[], frameRat
         try {
           var fVal;
           if (maskData.f.a === 1 && Array.isArray(maskData.f.k)) {
-            var fKeys = maskData.f.k;
+            var fKeys = separateCoincidentKeys(maskData.f.k);
             for (var fi = 0; fi < fKeys.length; fi++) {
               if (fKeys[fi].t !== undefined && fKeys[fi].s !== undefined) {
                 var fTime = fKeys[fi].t / frameRate;
                 fVal = fKeys[fi].s;
-                if (Array.isArray(fVal) && (fVal[0] !== 0 || fVal[1] !== 0)) {
-                  maskFeatherProp.setValueAtTime(fTime, fVal);
+                if (!Array.isArray(fVal)) fVal = [fVal, fVal];
+                try {
+                  maskFeatherProp.setValueAtTime(fTime, [fVal[0], fVal.length > 1 ? fVal[1] : fVal[0]]);
+                } catch (keyError) {
+                  if (logger) logger.log('  [Warn] Mask Feather key at frame ' + fKeys[fi].t + ': ' + keyError.toString());
                 }
               }
             }
+            applyLottieEasing(maskFeatherProp, fKeys, frameRate, 2, 0, logger);
           } else {
             fVal = maskData.f.k;
+            if (typeof fVal === 'number') fVal = [fVal, fVal];
             if (Array.isArray(fVal) && (fVal[0] !== 0 || fVal[1] !== 0)) {
               maskFeatherProp.setValue(fVal);
             }

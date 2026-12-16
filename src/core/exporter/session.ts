@@ -44,6 +44,7 @@ export interface ExportResult {
   findings: Finding[];
   files: PackageFile[];
   fonts: LocalFont[];
+  sources: Record<string, string>;
   reportPath: string | null;
   scriptsBlocked: boolean;
 }
@@ -56,6 +57,7 @@ interface Run {
   validation: any;
   reportPath: string | null;
   fonts: LocalFont[];
+  sources: Record<string, string>;
   onProgress: (p: ExportProgress) => void;
   onFonts?: FontsQuestion;
   failed?: boolean;
@@ -117,6 +119,10 @@ export class ExporterSession {
         }));
         const answer = this.run?.onFonts ? await this.run.onFonts(list) : list;
         if (answer && this.run) await this.deps.host.exporterSetFonts(answer);
+      },
+      'bm:asset:source': (data) => {
+        if (this.run && typeof data.p === 'string' && data.p && typeof data.source === 'string' && data.source)
+          this.run.sources['images/' + data.p] = data.source;
       },
       'bm:image:process': async (data) => {
         let answer: ImageAnswer = { jpg: false, encoded: null };
@@ -183,7 +189,19 @@ export class ExporterSession {
       settings,
     };
     const done = new Promise<ExportResult>((resolve) => {
-      this.run = { comp, jsonPath, started: this.now(), notes: [], validation: null, reportPath: null, fonts: [], onProgress, onFonts, resolve };
+      this.run = {
+        comp,
+        jsonPath,
+        started: this.now(),
+        notes: [],
+        validation: null,
+        reportPath: null,
+        fonts: [],
+        sources: {},
+        onProgress,
+        onFonts,
+        resolve,
+      };
     });
     onProgress({ fraction: null, message: 'Reading the composition' });
     this.deps.host.exporterRender(compData).catch((err: Error) => {
@@ -213,6 +231,7 @@ export class ExporterSession {
       findings: [{ severity: 'error', message }],
       files: [],
       fonts: [],
+      sources: {},
       reportPath: null,
       scriptsBlocked: false,
     };
@@ -247,6 +266,7 @@ export class ExporterSession {
       findings,
       files: written ? packageFiles(this.deps.node, run.jsonPath) : [],
       fonts: written ? run.fonts : [],
+      sources: written ? run.sources : {},
       reportPath: written ? run.reportPath : null,
       scriptsBlocked: !!run.scriptsBlocked,
     });

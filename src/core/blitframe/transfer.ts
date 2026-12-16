@@ -13,15 +13,21 @@ export interface TransferProgress {
 
 const PART_ATTEMPTS = 3;
 
+type UploadApi = Pick<BlitframeApi, 'createUpload' | 'uploadPartUrls' | 'completeUpload' | 'deleteUpload'>;
+
 export async function uploadFile(
-  deps: { node: Pick<NodeApis, 'fs'>; http: HttpClient; api: BlitframeApi },
+  deps: { node: Pick<NodeApis, 'fs'>; http: HttpClient; api: UploadApi },
   filePath: string,
   fileName: string,
-  options: { signal?: AbortSignal; onProgress?: (p: TransferProgress) => void } = {},
+  options: { signal?: AbortSignal; onProgress?: (p: TransferProgress) => void; sha256?: string } = {},
 ): Promise<Upload> {
   const { node, http, api } = deps;
   const total = node.fs.statSync(filePath).size;
-  const upload = await api.createUpload(fileName, total, options.signal);
+  const upload = await api.createUpload(fileName, total, options.signal, options.sha256);
+  if (options.sha256 && upload.status === 'ready' && !upload.url && !upload.multipart) {
+    options.onProgress?.({ sent: total, total });
+    return upload;
+  }
   try {
     if (upload.multipart) {
       const parts = await uploadParts(deps, upload, filePath, total, options);
@@ -39,7 +45,7 @@ export async function uploadFile(
 }
 
 async function uploadParts(
-  deps: { node: Pick<NodeApis, 'fs'>; http: HttpClient; api: BlitframeApi },
+  deps: { node: Pick<NodeApis, 'fs'>; http: HttpClient; api: UploadApi },
   upload: Upload,
   filePath: string,
   total: number,

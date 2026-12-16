@@ -19,6 +19,20 @@ const request: RunRequest = {
 };
 
 describe('agent runs', () => {
+  it('adds the local tools as a second MCP server for both agents when the panel starts one', () => {
+    const claude = agentArgs({ ...request, localMcpUrl: 'http://127.0.0.1:5001/local-secret' });
+    const config = JSON.parse(claude[claude.indexOf('--mcp-config') + 1]);
+    expect(Object.keys(config.mcpServers)).toEqual(['blitframe', 'local']);
+    expect(config.mcpServers.local).toEqual({ type: 'http', url: 'http://127.0.0.1:5001/local-secret' });
+    expect(Object.keys(JSON.parse(agentArgs(request)[agentArgs(request).indexOf('--mcp-config') + 1]).mcpServers)).toEqual(['blitframe']);
+    const codex = agentArgs({ ...request, agent: 'codex', localMcpUrl: 'http://127.0.0.1:5001/local-secret' });
+    expect(codex).toContain('mcp_servers.local.url="http://127.0.0.1:5001/local-secret"');
+    expect(codex).toContain('mcp_servers.local.default_tools_approval_mode="approve"');
+    expect(
+      parseLine('claude', '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t3","name":"mcp__local__save_version","input":{}}]}}'),
+    ).toEqual([{ kind: 'tool', id: 't3', name: 'save_version', input: {} }]);
+  });
+
   it("gives Claude Code Blitframe's MCP and every tool without asking, and resumes its conversation", () => {
     const args = agentArgs({ ...request, session: 's-1' });
     expect(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2)).toEqual(['--permission-mode', 'bypassPermissions']);

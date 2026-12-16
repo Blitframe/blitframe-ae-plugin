@@ -12,7 +12,9 @@ export interface RunRequest {
   effort: string;
   folder: string;
   mcpUrl: string;
-  base?: { id: string; projectId: string };
+  localMcpUrl?: string;
+  target?: { projectId: string; variation: string };
+  base?: { id: string; projectId: string; latest: boolean; variation: string; variations?: string[] };
 }
 
 export type AgentEvent =
@@ -34,6 +36,7 @@ export interface RunHandle {
 }
 
 const SERVER = 'blitframe';
+const LOCAL = 'local';
 
 export function agentArgs(r: RunRequest): string[] {
   if (!r.model.trim() || /^(default|auto|opus|fable|haiku|sonnet)$/i.test(r.model)) throw new Error('Choose a model before sending.');
@@ -47,7 +50,12 @@ export function agentArgs(r: RunRequest): string[] {
       '--verbose',
       '--strict-mcp-config',
       '--mcp-config',
-      JSON.stringify({ mcpServers: { [SERVER]: { type: 'http', url: r.mcpUrl } } }),
+      JSON.stringify({
+        mcpServers: {
+          [SERVER]: { type: 'http', url: r.mcpUrl },
+          ...(r.localMcpUrl ? { [LOCAL]: { type: 'http', url: r.localMcpUrl } } : {}),
+        },
+      }),
       '--permission-mode',
       'bypassPermissions',
       '--append-system-prompt',
@@ -66,6 +74,9 @@ export function agentArgs(r: RunRequest): string[] {
     `mcp_servers.${SERVER}.url="${r.mcpUrl}"`,
     '-c',
     `mcp_servers.${SERVER}.default_tools_approval_mode="approve"`,
+    ...(r.localMcpUrl
+      ? ['-c', `mcp_servers.${LOCAL}.url="${r.localMcpUrl}"`, '-c', `mcp_servers.${LOCAL}.default_tools_approval_mode="approve"`]
+      : []),
     '-m',
     r.model,
     ...(r.effort ? ['-c', `model_reasoning_effort="${r.effort}"`] : []),
@@ -146,7 +157,7 @@ function endsTurn(line: string): boolean {
 export const isModelError = (text: string) =>
   /selected model|model.{0,100}(?:not supported|not available|unavailable|not found|does not exist|do not have access)|model_not_found/i.test(text);
 
-const shortName = (name: string) => (name.startsWith('mcp__' + SERVER + '__') ? name.slice(SERVER.length + 7) : name);
+const shortName = (name: string) => name.replace(new RegExp('^mcp__(?:' + SERVER + '|' + LOCAL + ')__'), '');
 
 function friendlyError(message: unknown): string {
   const text = String(message ?? 'The agent stopped.');

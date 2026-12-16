@@ -19,6 +19,7 @@ export interface Upload {
   ad: AdRef;
   comp: CompositionInfo;
   to: Link;
+  from?: string;
   workspaceId: string;
   documentId?: string;
   status: UploadStatus;

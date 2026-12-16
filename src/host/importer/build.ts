@@ -1,21 +1,42 @@
 import type { ImportPayload, ImportResult } from '../../shared/bridge';
 import { dispatch } from '../events';
-import type { AeLayer, ImportLogger, Lottie } from './types';
+import type { AeLayer, AeProperty, ImportLogger, Lottie } from './types';
 import { addLayerStyles, applyEffects, setLayerStyles, type PendingLayerStyles } from './effects';
 import { checkGradient } from './gradientProfile';
-import { importShapeLayerViaGradientProject, type GradientSeed } from './gradientProject';
+import {
+  copyGradientLayer,
+  gradientLayerContents,
+  importGradientSeedLayers,
+  removeGradientSeedLayers,
+  type GradientLayerSource,
+  type GradientSeed,
+  type GradientSeedLayers,
+} from './gradientProject';
 import { shapesContainGradient } from './gradients';
 import { applyMasks, applyTrackMatte } from './masks';
 import { applyProperty, applyTransform, applyTransformProp } from './properties';
 import { buildShapes } from './shapes';
-import { addTextLayer, buildTextAnimators, resetFontResolver } from './text';
-import { hexToRgb, keyIndexAtTime, mapBlendMode, orderLayersByInd, validFrameRate } from './utils';
+import { addTextLayer, applyTextKeyframes, buildTextAnimators, resetFontResolver } from './text';
+import { countExpressions, hexToRgb, keyIndexAtTime, mapBlendMode, matteSourceIndex, orderLayersByInd, validFrameRate } from './utils';
 
 // Builds an After Effects composition from a Blitframe data.json. Layout and the order rules every builder relies on are in
 // CEP_GOTCHAS.md.
 
 var nativeGradientSeed: GradientSeed | null = null;
 var pendingStyles: PendingLayerStyles[] = [];
+var expressionLayers: AeLayer[] = [];
+const MAX_COMP_SECONDS = 10800;
+
+interface GradientLayer {
+  data: Lottie;
+  source: GradientLayerSource | null;
+  contents: string;
+  seedIndex: number;
+  error: Error | null;
+}
+
+var gradientLayers: GradientLayer[] = [];
+var gradientSeeds: GradientSeedLayers | null = null;
 
 function loadNativeGradientSeed(seedPath: string): GradientSeed {
   if (nativeGradientSeed) {
@@ -74,19 +95,79 @@ function freezeUnsupportedGradientAnimation(items: Lottie[], layerName: string, 
   return result;
 }
 
+function requireNativeGradients(): void {
+  var version = String(app.version).split('.');
+  if (parseInt(version[0], 10) < 26 || (parseInt(version[0], 10) === 26 && parseInt(version[1], 10) < 3)) {
+    throw new Error('native gradient import requires After Effects 26.3 or later');
+  }
+}
+
+function prepareGradientLayers(data: Lottie, frameRate: number, logger: ImportLogger, seedPath: string): void {
+  gradientLayers = [];
+  gradientSeeds = null;
+  var groups: Lottie[] = [{ nm: data.nm, layers: data.layers }];
+  var i;
+  for (i = 0; data.assets && i < data.assets.length; i++) {
+    if (data.assets[i].layers) groups.push(data.assets[i]);
+  }
+  var contents: string[] = [];
+  for (i = 0; i < groups.length; i++) {
+    var layers = groups[i].layers || [];
+    for (var j = 0; j < layers.length; j++) {
+      if (layers[j].ty !== 4 || !shapesContainGradient(layers[j].shapes)) continue;
+      if (logger.context) {
+        logger.context.comp = groups[i].nm || groups[i].id;
+        logger.context.layer = layers[j].nm || 'Layer ' + j;
+      }
+      var entry: GradientLayer = { data: layers[j], source: null, contents: '', seedIndex: -1, error: null };
+      gradientLayers.push(entry);
+      try {
+        requireNativeGradients();
+        entry.source = {
+          st: layers[j].st,
+          shapes: freezeUnsupportedGradientAnimation(layers[j].shapes || [], layers[j].nm || 'layer', logger),
+        };
+        entry.contents = gradientLayerContents(entry.source, loadNativeGradientSeed(seedPath), frameRate);
+        entry.seedIndex = contents.length;
+        contents.push(entry.contents);
+      } catch (e) {
+        entry.error = e;
+      }
+    }
+  }
+  if (!contents.length) return;
+  try {
+    gradientSeeds = importGradientSeedLayers(contents, loadNativeGradientSeed(seedPath));
+  } catch (e) {
+    logger.log('  Gradient layers are imported one by one: ' + e.toString());
+  }
+}
+
+function discardGradientLayers(): void {
+  var seeds = gradientSeeds;
+  gradientLayers = [];
+  gradientSeeds = null;
+  if (!seeds) return;
+  try {
+    removeGradientSeedLayers(seeds);
+  } catch (e) {
+    return;
+  }
+}
+
 function importGradientShapeLayer(comp: CompItem, layerData: Lottie, frameRate: number, logger: ImportLogger | null, seedPath: string): AeLayer {
   var layerName = layerData.nm || 'layer';
+  var single: GradientSeedLayers | null = null;
   try {
-    var version = String(app.version).split('.');
-    if (parseInt(version[0], 10) < 26 || (parseInt(version[0], 10) === 26 && parseInt(version[1], 10) < 3)) {
-      throw new Error('native gradient import requires After Effects 26.3 or later');
+    var entry: GradientLayer | null = null;
+    for (var i = 0; i < gradientLayers.length; i++) {
+      if (gradientLayers[i].data === layerData) entry = gradientLayers[i];
     }
-    var prepared = {
-      nm: layerData.nm,
-      st: layerData.st,
-      shapes: freezeUnsupportedGradientAnimation(layerData.shapes || [], layerName, logger),
-    };
-    var layer = importShapeLayerViaGradientProject(comp, prepared, frameRate, logger, loadNativeGradientSeed(seedPath));
+    if (!entry) throw new Error('gradient layer was not prepared');
+    if (entry.error) throw entry.error;
+    if (!entry.source) throw new Error('gradient layer was not prepared');
+    var seeds = gradientSeeds || (single = importGradientSeedLayers([entry.contents], loadNativeGradientSeed(seedPath)));
+    var layer = copyGradientLayer(comp, entry.source, seeds, gradientSeeds ? entry.seedIndex : 0, frameRate, logger);
     // Layers are created bottom-up, each new one on top; a layer copied in from the seed comp does not land there by itself.
     layer.moveToBeginning();
     return layer;
@@ -95,6 +176,8 @@ function importGradientShapeLayer(comp: CompItem, layerData: Lottie, frameRate: 
       logger.log("  [Warn] Gradient layer '" + layerName + "': " + e.toString() + "; built through the regular API with AE's default ramp");
     }
     return null;
+  } finally {
+    if (single) removeGradientSeedLayers(single);
   }
 }
 
@@ -175,6 +258,22 @@ function countLayers(data: Lottie): number {
   return total;
 }
 
+function matchEngineAlpha(item: AVItem, logger: ImportLogger): void {
+  if (!(item instanceof FootageItem)) return;
+  var source = item.mainSource;
+  if (!source.hasAlpha) return;
+  try {
+    if (source.isStill) {
+      source.alphaMode = AlphaMode.STRAIGHT;
+    } else {
+      source.alphaMode = AlphaMode.PREMULTIPLIED;
+      source.premulColor = [0, 0, 0];
+    }
+  } catch (e) {
+    logger.log('    [Warn] Alpha mode of ' + item.name + ' could not be set: ' + e.toString());
+  }
+}
+
 export function importLottie(payload: ImportPayload): ImportResult {
   var logger = createImportLogger(!!payload.verbose);
   var started = new Date().getTime();
@@ -182,6 +281,7 @@ export function importLottie(payload: ImportPayload): ImportResult {
 
   nativeGradientSeed = null;
   pendingStyles = [];
+  expressionLayers = [];
   resetFontResolver(payload && payload.data && payload.data.fonts ? payload.data.fonts.list : null);
 
   var rootFolder: FolderItem | null = null;
@@ -204,12 +304,17 @@ export function importLottie(payload: ImportPayload): ImportResult {
 
     // Precomp assets often lack w/h; the layer that references one (ty=0) carries them.
     var precompDims: Record<string, { w: number; h: number }> = {};
+    var precompEnds: Record<string, number> = {};
     var scanLayersForDims = function (layers: Lottie[]) {
       if (!layers) return;
       for (var j = 0; j < layers.length; j++) {
         var l = layers[j];
         if (l.ty === 0 && l.refId && l.w && l.h && !precompDims[l.refId]) {
           precompDims[l.refId] = { w: l.w, h: l.h };
+        }
+        if (l.ty === 0 && l.refId && !l.tm && l.op !== undefined) {
+          var sourceEnd = (l.op - (l.st || 0)) / Math.abs(l.sr || 1);
+          if (!(precompEnds[l.refId] >= sourceEnd)) precompEnds[l.refId] = sourceEnd;
         }
       }
     };
@@ -252,6 +357,7 @@ export function importLottie(payload: ImportPayload): ImportResult {
             var io = new ImportOptions(file);
             var importedFile = project.importFile(io) as AVItem;
             importedFile.parentFolder = rootFolder;
+            matchEngineAlpha(importedFile, logger);
             assetMap[asset.id] = importedFile;
           } else {
             logger.log('  [Image ' + asset.id + '] FAILED to find file. Tried:');
@@ -266,11 +372,11 @@ export function importLottie(payload: ImportPayload): ImportResult {
           var compH = asset.h || (dims ? dims.h : 0) || data.h || 1080;
           var compFr = validFrameRate(asset.fr, frameRate);
           var precompName = asset.nm || asset.id;
-          var maxOp = 0;
+          var maxOp = Math.max(asset.op || 0, precompEnds[asset.id] || 0);
           for (var li = 0; li < asset.layers.length; li++) {
             if (asset.layers[li].op > maxOp) maxOp = asset.layers[li].op;
           }
-          var compDur = maxOp > 0 ? maxOp / compFr : 10;
+          var compDur = maxOp > 0 ? Math.min(maxOp / compFr, MAX_COMP_SECONDS) : 10;
           logger.log('  [Precomp ' + asset.id + '] ' + precompName + ' (' + compW + 'x' + compH + ' @' + compFr + 'fps)');
           var newComp = project.items.addComp(precompName, compW, compH, 1, compDur, compFr);
           newComp.parentFolder = rootFolder;
@@ -280,6 +386,8 @@ export function importLottie(payload: ImportPayload): ImportResult {
     } else {
       logger.log('No assets array in JSON.');
     }
+
+    prepareGradientLayers(data, frameRate, logger, payload.seedPath);
 
     // 2. Fill the precomps.
     if (data.assets) {
@@ -302,6 +410,7 @@ export function importLottie(payload: ImportPayload): ImportResult {
 
     // 4. Fill it.
     processLayers(mainComp, data.layers, assetMap, frameRate, logger, payload.seedPath);
+    discardGradientLayers();
 
     if (pendingStyles.length) {
       app.endUndoGroup();
@@ -312,6 +421,8 @@ export function importLottie(payload: ImportPayload): ImportResult {
       }
       setLayerStyles(pendingStyles, logger);
     }
+
+    reportExpressionErrors(logger);
 
     mainComp.openInViewer();
 
@@ -336,7 +447,32 @@ export function importLottie(payload: ImportPayload): ImportResult {
     logger.log('FATAL ERROR: ' + e.toString() + (e.line !== undefined ? ' (line ' + e.line + ')' : ''));
     return finishImport(logger, result, started, 'Import failed.');
   } finally {
+    discardGradientLayers();
     app.endUndoGroup();
+  }
+}
+
+function reportGroupExpressionErrors(group: AeProperty, logger: ImportLogger): void {
+  for (var i = 1; i <= group.numProperties; i++) {
+    var prop = group.property(i);
+    if (prop.propertyType !== PropertyType.PROPERTY) {
+      reportGroupExpressionErrors(prop, logger);
+      continue;
+    }
+    var message = '';
+    try {
+      if (prop.canSetExpression && prop.expression !== '') message = prop.expressionError;
+    } catch (e) {
+      continue;
+    }
+    if (message) logger.log('  [Warn] Expression on ' + prop.name + ' does not work in After Effects: ' + message.replace(/\s+/g, ' '));
+  }
+}
+
+function reportExpressionErrors(logger: ImportLogger): void {
+  for (var i = 0; i < expressionLayers.length; i++) {
+    logger.context = { comp: expressionLayers[i].containingComp.name, layer: expressionLayers[i].name };
+    reportGroupExpressionErrors(expressionLayers[i], logger);
   }
 }
 
@@ -362,6 +498,7 @@ interface CreatedLayer {
   aeLayer: AeLayer;
   data: Lottie;
   shapeContentsReady: boolean;
+  hasExpressions: boolean;
 }
 
 // Three passes, because parenting must happen before transforms (CEP_GOTCHAS.md #1): create every layer, then parent them by ind, then
@@ -387,6 +524,7 @@ function processLayers(
     layerData = layers[i];
     aeLayer = null;
     var shapeContentsReady = false;
+    var expressionsBefore = countExpressions();
     if (logger && logger.context) {
       logger.context.comp = comp.name;
       logger.context.layer = layerData.nm || 'Layer ' + i;
@@ -404,7 +542,12 @@ function processLayers(
       }
       aeLayer.name = layerData.nm || 'Layer ' + i;
       if (layerData.ind !== undefined) layerByIndex[layerData.ind] = aeLayer;
-      created.push({ aeLayer: aeLayer, data: layerData, shapeContentsReady: shapeContentsReady });
+      created.push({
+        aeLayer: aeLayer,
+        data: layerData,
+        shapeContentsReady: shapeContentsReady,
+        hasExpressions: countExpressions() > expressionsBefore,
+      });
     }
   }
 
@@ -434,8 +577,11 @@ function processLayers(
       logger.context.layer = layerName;
     }
     stepProgress(comp.name, layerName);
+    expressionsBefore = countExpressions();
     try {
-      applyLayerProperties(created[p].aeLayer, created[p].data, frameRate, logger, layerByIndex, created[p].shapeContentsReady);
+      var matteIndex = matteSourceIndex(layers, created[p].data);
+      var matteLayer = (matteIndex !== undefined && layerByIndex[matteIndex]) || null;
+      applyLayerProperties(created[p].aeLayer, created[p].data, frameRate, logger, matteLayer, created[p].shapeContentsReady);
     } catch (e) {
       if (logger) {
         logger.log(
@@ -449,6 +595,7 @@ function processLayers(
         );
       }
     }
+    if (created[p].hasExpressions || countExpressions() > expressionsBefore) expressionLayers.push(created[p].aeLayer);
   }
 }
 
@@ -467,6 +614,11 @@ function createLayer(comp: CompItem, layerData: Lottie, assetMap: Record<string,
     case 2:
       return assetMap[layerData.refId] ? comp.layers.add(assetMap[layerData.refId]) : null;
     case 3:
+      if (layerData.sw && layerData.sh) {
+        var adjustment = comp.layers.addSolid([1, 1, 1], layerData.nm || 'Adjustment Layer', layerData.sw, layerData.sh, 1);
+        adjustment.adjustmentLayer = true;
+        return adjustment;
+      }
       return comp.layers.addNull();
     case 9:
       return assetMap[layerData.refId] ? comp.layers.add(assetMap[layerData.refId]) : null;
@@ -495,7 +647,7 @@ function applyLayerProperties(
   layerData: Lottie,
   frameRate: number,
   logger: ImportLogger | null,
-  layerByIndex: { [key: number]: AeLayer },
+  matteLayer: AeLayer,
   shapeContentsReady: boolean,
 ): void {
   // Time stretch (sr, 1 = 100%) also rescales keyframes, so it goes before any of them.
@@ -526,18 +678,15 @@ function applyLayerProperties(
   // Collapse transformations / continuously rasterize (ct). Set both ways: a new shape layer has it on, the data may have it off.
   try {
     if (aeLayer.canSetCollapseTransformation) {
-      aeLayer.collapseTransformation = layerData.ct === 1;
+      aeLayer.collapseTransformation = layerData.ct === 1 || layerData.cp === true || layerData.cp === 1;
     }
   } catch (e) {
     // the switch stays as AE made it
   }
 
   if (layerData.mb === true || layerData.mb === 1) {
-    try {
-      aeLayer.motionBlur = true;
-    } catch (e) {
-      // motion blur stays off
-    }
+    aeLayer.motionBlur = false;
+    if (logger) logger.log('  [Warn] Motion blur is not rendered by Blitframe; imported switched off');
   }
 
   // startTime before transforms: setting it shifts existing keyframes (CEP_GOTCHAS.md #2).
@@ -622,13 +771,17 @@ function applyLayerProperties(
     aeLayer.blendingMode = mapBlendMode(layerData.bm);
   }
 
+  if (layerData.put === 1) {
+    try {
+      aeLayer.preserveTransparency = true;
+    } catch (e) {
+      if (logger) logger.log('  [Warn] Preserve underlying transparency could not be set: ' + e.toString());
+    }
+  }
+
   if (layerData.tt !== undefined && layerData.tt > 0) {
-    var matteLayer = null;
-    if (layerData.tp !== undefined && layerByIndex) {
-      matteLayer = layerByIndex[layerData.tp] || null;
-      if (!matteLayer && logger) {
-        logger.log('  [Warn] Track Matte source ind=' + layerData.tp + ' not found for ' + aeLayer.name);
-      }
+    if (layerData.tp !== undefined && !matteLayer && logger) {
+      logger.log('  [Warn] Track Matte source ind=' + layerData.tp + ' not found for ' + aeLayer.name);
     }
     applyTrackMatte(aeLayer, layerData.tt, matteLayer, logger);
   }
@@ -651,6 +804,10 @@ function applyLayerProperties(
     } catch (e) {
       if (logger) logger.log('  [Warn] Text path could not be set: ' + e.toString());
     }
+  }
+
+  if (layerData.ty === 5 && layerData.t && layerData.t.d && layerData.t.d.k && layerData.t.d.k.length > 1) {
+    applyTextKeyframes(aeLayer, layerData.t.d.k, frameRate, logger);
   }
 
   // Text More Options: anchor point grouping (g) and grouping alignment (a). Mirrors textHelper.exportMoreOptionsData.

@@ -796,6 +796,8 @@ test('the chat sends a message, folds its steps, and offers the version the agen
   await expect(page.locator('[data-step="blitframe_inspect_layers"]')).toHaveText('Read its layers');
   await expect(page.locator('[data-toast]')).toHaveText('Version 14 is ready');
   await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '14');
+  await expect(page.locator('[data-player]')).toContainText('No video of version 14 yet');
+  await page.locator('[data-player-render]').click();
   await expect(page.locator('[data-player]')).toContainText('Rendering version 14');
   await expect(page.locator('[data-player-video], [data-player-download]')).toBeVisible({ timeout: 15_000 });
   await page.locator('[data-chat-version="14"] [data-chat-replace-version]').click();

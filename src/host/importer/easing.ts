@@ -1,5 +1,5 @@
 import type { AeProperty, ImportLogger, Lottie } from './types';
-import { keyIndexAtTime, normalizeValueDimensions, temporalEaseCount } from './utils';
+import { keyIndices, normalizeValueDimensions, temporalEaseCount } from './utils';
 
 // Lottie keyframe curves back to After Effects speed and influence. The exporter (keyframeHelper.jsx exportKeys) turns each key's AE
 // ease into a cubic bezier: x is the influence, y the speed scaled by the segment's change and duration. This is that formula run
@@ -12,7 +12,21 @@ import { keyIndexAtTime, normalizeValueDimensions, temporalEaseCount } from './u
 //       o.y = speedOut / avg * inflOut/100, avg = path length / duration (y = x when the path has no length)
 //   SHAPE / NO_VALUE: as spatial with avg = 1.
 
+function isZeroVector(v: number[]): boolean {
+  for (var i = 0; i < v.length; i++) {
+    if (v[i] !== 0) return false;
+  }
+  return true;
+}
+
 function bezierCurveLength(initPos: number[], endPos: number[], outBezier: number[], inBezier: number[]): number {
+  if (isZeroVector(outBezier) && isZeroVector(inBezier)) {
+    var squared = 0;
+    for (var s = 0; s < initPos.length; s++) {
+      squared += Math.pow(endPos[s] - initPos[s], 2);
+    }
+    return Math.sqrt(squared);
+  }
   var curveSegments = 200,
     lastPoint: number[] | null = null,
     addedLength = 0;
@@ -66,6 +80,22 @@ function isDefaultLinear(o: Lottie, iEase: Lottie): boolean {
   return Math.abs(ox - 0.167) < tol && Math.abs(oy - 0.167) < tol && Math.abs(ix - 0.833) < tol && Math.abs(iy - 0.833) < tol;
 }
 
+function isStraightSide(ease: Lottie): boolean {
+  var xs = asArray(ease.x);
+  var ys = asArray(ease.y);
+  for (var d = 0; d < Math.max(xs.length, ys.length); d++) {
+    var x = easeComponent(ease.x, d);
+    var y = easeComponent(ease.y, d);
+    if (typeof x !== 'number' || typeof y !== 'number' || Math.abs(x - y) > 0.000001) return false;
+  }
+  return true;
+}
+
+function isLinearSegment(kf: Lottie): boolean {
+  if (!kf.o || !kf.i) return false;
+  return isDefaultLinear(kf.o, kf.i) || (isStraightSide(kf.o) && isStraightSide(kf.i));
+}
+
 interface EasedKey {
   kf: Lottie;
   index: number;
@@ -93,11 +123,12 @@ export function applyLottieEasing(
   var isColor = pvt === PropertyValueType.COLOR;
 
   var keys: EasedKey[] = [];
+  var indices = keyIndices(aeProp, keyframes, frameRate);
   for (var n = 0; n < keyframes.length; n++) {
     var kf = keyframes[n];
     if (kf.t === undefined) continue;
     var time = kf.t / frameRate;
-    var index = keyIndexAtTime(aeProp, time);
+    var index = indices[n];
     if (index > 0) keys.push({ kf: kf, index: index, time: time, n: n });
   }
   if (keys.length < 2) return;
@@ -151,7 +182,7 @@ export function applyLottieEasing(
       if (x === null || y === null) return null;
       var delta = d < a.length && d < b.length ? b[d] - a[d] : 0;
       if (isColor) delta *= 255;
-      if (Math.abs(delta) < 0.0000001) delta = 1;
+      if (isColor && Math.abs(delta) < 0.0000001) delta = 1;
       if (side === 'out') {
         influence = x * 100;
         speed = x > 0.0001 ? (y * delta) / (duration * x) : 0;
@@ -166,23 +197,8 @@ export function applyLottieEasing(
 
   for (var k = 0; k < keys.length; k++) {
     var key = keys[k];
-    var count = temporalEaseCount(aeProp, key.index, expectedDims);
-    var outE = k < keys.length - 1 ? easesFor(key, keys[k + 1], 'out', count) : null;
-    var inE = k > 0 ? easesFor(keys[k - 1], key, 'in', count) : null;
-    var current;
-    try {
-      if (!outE || !inE) {
-        current = { inE: aeProp.keyInTemporalEase(key.index), outE: aeProp.keyOutTemporalEase(key.index) };
-        outE = outE || current.outE;
-        inE = inE || current.inE;
-      }
-      aeProp.setTemporalEaseAtKey(key.index, inE, outE);
-    } catch (e) {
-      if (logger) logger.log('      [Warn] Ease failed on ' + aeProp.name + ': ' + e.toString());
-    }
-
-    var inLinear = k > 0 && keys[k - 1].kf.o && keys[k - 1].kf.i && isDefaultLinear(keys[k - 1].kf.o, keys[k - 1].kf.i);
-    var outLinear = k < keys.length - 1 && key.kf.o && key.kf.i && isDefaultLinear(key.kf.o, key.kf.i);
+    var inLinear = k > 0 && isLinearSegment(keys[k - 1].kf);
+    var outLinear = k < keys.length - 1 && isLinearSegment(key.kf);
     var hold = key.kf.h === 1 || key.kf.h === true;
     var inType = inLinear ? KeyframeInterpolationType.LINEAR : KeyframeInterpolationType.BEZIER;
     var outType = KeyframeInterpolationType.BEZIER;
@@ -194,8 +210,28 @@ export function applyLottieEasing(
     if (k > 0 && (keys[k - 1].kf.h === 1 || keys[k - 1].kf.h === true)) {
       inType = KeyframeInterpolationType.HOLD;
     }
+    var curved = inType === KeyframeInterpolationType.BEZIER || outType === KeyframeInterpolationType.BEZIER;
+    if (curved) {
+      var count = temporalEaseCount(aeProp, key.index, expectedDims);
+      var outE = k < keys.length - 1 ? easesFor(key, keys[k + 1], 'out', count) : null;
+      var inE = k > 0 ? easesFor(keys[k - 1], key, 'in', count) : null;
+      var current;
+      try {
+        if (!outE || !inE) {
+          current = { inE: aeProp.keyInTemporalEase(key.index), outE: aeProp.keyOutTemporalEase(key.index) };
+          outE = outE || current.outE;
+          inE = inE || current.inE;
+        }
+        aeProp.setTemporalEaseAtKey(key.index, inE, outE);
+      } catch (e) {
+        if (logger) logger.log('      [Warn] Ease failed on ' + aeProp.name + ': ' + e.toString());
+      }
+    }
+
     try {
-      aeProp.setInterpolationTypeAtKey(key.index, inType, outType);
+      if (curved || aeProp.keyInInterpolationType(key.index) !== inType || aeProp.keyOutInterpolationType(key.index) !== outType) {
+        aeProp.setInterpolationTypeAtKey(key.index, inType, outType);
+      }
     } catch (e) {
       if (logger) logger.log('      [Warn] Interpolation failed on ' + aeProp.name + ': ' + e.toString());
     }

@@ -257,6 +257,7 @@ export function useExports(
       replacements: decision?.replacements,
       fontLicenseAccepted,
       fonts,
+      sources: item.result?.sources,
       signal,
       onProgress: (p) =>
         update(index, { step: STEP[p.step] ?? item.step, fraction: p.fraction, importing: p.step === 'importing', projectId: p.projectId }),

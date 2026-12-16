@@ -56,19 +56,13 @@ export class CompositionCache {
     }
   }
 
-  async workingCopy(
-    api: Pick<BlitframeApi, 'getVersion' | 'compositionUrl'>,
-    base: { projectId: string; id: string },
-    signal: AbortSignal,
-    onFolder?: (dir: string) => void,
-  ) {
+  async workingCopy(api: Pick<BlitframeApi, 'getVersion' | 'compositionUrl'>, base: { projectId: string; id: string }, signal: AbortSignal) {
     const version = await api.getVersion(base.id, signal);
     const hash = version.files?.find((f) => f.path === 'data.json')?.sha256.toLowerCase();
     if (!hash || !/^[a-f0-9]{64}$/.test(hash) || version.id !== base.id || version.projectId !== base.projectId || signal.aborted) return;
     const { fs, path, os } = this.node;
     const saved = path.join(this.root, hash + '.json');
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'blitframe-edit-'));
-    onFolder?.(dir);
     const file = path.join(dir, 'data.json');
     const cleanup = () => fs.promises.rm(dir, { recursive: true, force: true }).catch(() => undefined);
     try {
@@ -80,6 +74,7 @@ export class CompositionCache {
       return {
         file,
         hit,
+        version,
         close: async () => {
           try {
             if (!signal.aborted && (await this.digest(file)) !== hash) await this.remember(file);

@@ -1,4 +1,7 @@
 import { CompositionCache } from '../core/blitframe/compositionCache';
+import { ProjectMirror } from '../core/blitframe/mirror';
+import { startLocalMcp } from '../core/agent/localMcp';
+import { ApiError } from '../core/blitframe/api';
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import CSInterface, { SystemPath } from './cep/csinterface';
 import type {
@@ -202,6 +205,7 @@ export async function createCepServices(): Promise<Services> {
 
   const workspaceOf = () => (connection.current.status === 'signedIn' ? connection.current.identity.workspaceId : null);
   const compositionCache = () => new CompositionCache(node, stateFolder, connection.active.service.apiBase + '/' + workspaceOf());
+  const projectMirror = () => new ProjectMirror(node, stateFolder, connection.active.service.apiBase + '/' + workspaceOf(), compositionCache());
   const catalogs = new WeakMap<import('../core/agent/detect').AgentInfo, ReturnType<typeof discoverModels>>();
   return {
     kind: 'cep',
@@ -239,7 +243,14 @@ export async function createCepServices(): Promise<Services> {
       getProject: (projectId, signal) => connection.active.api.getProject(projectId, signal),
       renameProject: (projectId, name) => connection.active.api.renameProject(projectId, name),
       copyProject: (name, fromVersionId) => connection.active.api.copyProject(name, fromVersionId, node.crypto.randomUUID()),
-      deleteProject: (projectId) => connection.active.api.deleteProject(projectId),
+      deleteProject: async (projectId) => {
+        await connection.active.api.deleteProject(projectId);
+        try {
+          projectMirror().remove(projectId);
+        } catch {
+          /* The folder goes with the next delete or by hand. */
+        }
+      },
       uploadFile: async (path) => {
         const upload = await uploadFile({ node, http, api: connection.active.api }, path, node.path.basename(path));
         if (upload.status === 'failed') throw new Error(upload.error?.message ?? 'Blitframe refused the file.');
@@ -257,9 +268,19 @@ export async function createCepServices(): Promise<Services> {
       render: (versionId) => connection.active.api.createRender(versionId, node.crypto.randomUUID()),
       waitRender: (renderId, signal) => connection.active.api.getRender(renderId, 20, signal),
       check: (jsonPath, fonts, signal) => checkComposition({ node, api: connection.active.api }, jsonPath, fonts, signal),
-      publish: (jsonPath, target, options) => {
+      publish: async (jsonPath, target, options) => {
         const cache = compositionCache();
-        return publish({ node, zip, http, api: connection.active.api, remember: (file) => cache.remember(file) }, jsonPath, target, options);
+        const mirror = projectMirror();
+        const published = await publish(
+          { node, zip, http, api: connection.active.api, remember: (file) => cache.remember(file) },
+          jsonPath,
+          target,
+          options,
+        );
+        await mirror
+          .adopt(published.projectId, target.kind === 'new' ? 'main' : target.variation, jsonPath, options.sources ?? {})
+          .catch(() => undefined);
+        return published;
       },
       fetch: async (versionId, target, options) => {
         const cache = compositionCache();
@@ -346,26 +367,22 @@ export async function createCepServices(): Promise<Services> {
     runAgent: (request, onEvent) => {
       let cancelled = false;
       let inner: RunHandle | null = null;
-      let copyFolder: string | null = null;
-      let closeRelay: () => void = () => undefined;
+      let closeServers: () => void = () => undefined;
       const controller = new AbortController();
       const workspace = workspaceOf();
       const session = connection.active;
-      const cache = compositionCache();
+      const mirror = projectMirror();
+      const sameSession = () => connection.active === session && workspaceOf() === workspace;
+      const target = request.target;
       const cancel = () => {
         cancelled = true;
         controller.abort();
         inner?.cancel();
       };
-      // A reload or a closed panel ends the page before the finally blocks below run: the agent would work on alone and its copy would stay.
+      // A reload or a closed panel ends the page before the finally blocks below run: the agent would work on alone.
       const leave = () => {
         cancel();
-        closeRelay();
-        try {
-          if (copyFolder) node.fs.rmSync(copyFolder, { recursive: true, force: true });
-        } catch {
-          // Windows keeps a file the agent still has open; the system clears its temp folder in time.
-        }
+        closeServers();
       };
       window.addEventListener('pagehide', leave);
       const done = (async () => {
@@ -374,43 +391,115 @@ export async function createCepServices(): Promise<Services> {
           new URL('/mcp', session.service.apiBase).href,
           // A turn works in the workspace it started in; after a switch its calls are turned away rather than land in the other one.
           async () => {
-            if (connection.active !== session || workspaceOf() !== workspace) throw new Error('The panel switched workspace.');
+            if (!sameSession()) throw new Error('The panel switched workspace.');
             return session.auth.accessToken();
           },
           () => session.auth.rejected(),
         );
-        closeRelay = () => relay.close();
+        const local = target
+          ? await startLocalMcp(node, [
+              {
+                name: 'save_version',
+                description:
+                  'Saves a data.json from this computer as the next version of a variation of this project. Asset paths on this computer become the ' +
+                  'relative paths the version needs, files the variation does not have yet are uploaded, and the new version comes back with its id, ' +
+                  'number and message. Use it for every change made in the working file instead of uploading data.json or calling edit_project.',
+                inputSchema: {
+                  type: 'object',
+                  properties: {
+                    file: { type: 'string', description: 'Full path of the data.json to save, normally the working file.' },
+                    variation: { type: 'string', description: 'The variation that gets the new version, such as main or v2-1x1. It must exist.' },
+                    message: { type: 'string', description: 'What changed, in plain After Effects language.' },
+                    expectedHeadVersionId: {
+                      type: 'string',
+                      description: 'The version expected to be the latest of the variation; head_moved when another was added since.',
+                    },
+                    restoreFromVersionId: {
+                      type: 'string',
+                      description: 'Start from this version of the project instead of the latest of the variation.',
+                    },
+                    name: { type: 'string', description: 'An optional label for the version.' },
+                  },
+                  required: ['file', 'variation', 'message'],
+                },
+                call: async (args) => {
+                  if (!sameSession()) throw new Error('The workspace changed. Return to the original workspace to save.');
+                  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+                  const file = text(args.file);
+                  const variation = text(args.variation);
+                  if (!file || !variation) throw new Error('file and variation are required.');
+                  try {
+                    const version = await mirror.save(
+                      session.api,
+                      http,
+                      {
+                        projectId: target.projectId,
+                        variation,
+                        file,
+                        message: text(args.message) ?? '',
+                        expectedHeadVersionId: text(args.expectedHeadVersionId),
+                        restoreFromVersionId: text(args.restoreFromVersionId),
+                        name: text(args.name),
+                      },
+                      controller.signal,
+                    );
+                    return JSON.stringify(version);
+                  } catch (err) {
+                    if (err instanceof ApiError) throw new Error(err.code + ': ' + err.message);
+                    throw err;
+                  }
+                },
+              },
+            ])
+          : null;
+        closeServers = () => {
+          relay.close();
+          local?.close();
+        };
         try {
           if (cancelled) return;
           const started = Date.now();
-          const copy = request.base
-            ? await cache.workingCopy(session.api, request.base, controller.signal, (dir) => (copyFolder = dir)).catch(() => undefined)
-            : undefined;
+          const copy = request.base ? await mirror.prepare(session.api, request.base, controller.signal).catch(() => undefined) : undefined;
           try {
             if (cancelled) return;
-            if (connection.active !== session || workspaceOf() !== workspace)
-              throw new Error('The workspace changed. Return to the original workspace to send this message.');
+            if (!sameSession()) throw new Error('The workspace changed. Return to the original workspace to send this message.');
             if (request.base)
               onEvent({ kind: 'workingCopy', source: copy ? (copy.hit ? 'cache' : 'download') : 'unavailable', ms: Date.now() - started });
             const turn =
               (request.base
-                ? '\nThe latest version for this variation when the turn began was ' +
+                ? '\nThe selected version when the turn began was ' +
                   request.base.id +
-                  '. Use this as expectedHeadVersionId for the first edit. On a conflict, re-read the latest version.'
+                  (request.base.latest
+                    ? ', the latest of its variation. Use it as expectedHeadVersionId for the first save to that variation. On head_moved, re-read the latest version.'
+                    : ', which is not the latest of its variation. Start from it: pass it as restoreFromVersionId in the first save to that variation, without expectedHeadVersionId.') +
+                  ' For a new variation based on it, pass it as fromVersionId.'
                 : '') +
               (copy
-                ? '\nVerified working file for this version only: ' +
+                ? '\nYour working file for this message is ' +
                   JSON.stringify(copy.file) +
-                  '. Edit and upload that file directly for structural changes. Do not download it again.'
-                : '');
+                  ': that version with every asset path replaced by the path of the file on this computer. The file keeps this path between messages; ' +
+                  'a path from an earlier message that differs from it is stale. Edit it in place, keep asset paths as paths on this computer, add a file ' +
+                  'from this computer as an asset whose p is its full path and u is empty, and save it with save_version. Never download the version again.' +
+                  (copy.unresolved.length
+                    ? ' These assets have no copy on this computer and keep their relative paths: ' + copy.unresolved.join(', ') + '.'
+                    : '')
+                : target
+                  ? request.base
+                    ? '\nThe working file could not be prepared. Fetch the selected version with get_file_url and curl into ' +
+                      JSON.stringify(node.path.dirname(mirror.variationFile(target.projectId, request.base.variation))) +
+                      ', edit it there, and save it with save_version.'
+                    : '\nWrite the first data.json to ' +
+                      JSON.stringify(mirror.variationFile(target.projectId, target.variation)) +
+                      ', with assets as paths of files on this computer, and save it with save_version.'
+                  : '');
             const instructions = request.instructions + turn;
             // A resumed chat goes by what it remembers over its instructions, and someone else may have made versions since its last turn.
             const lead = request.agent === 'codex' ? instructions : turn.trim();
             const prompt = request.session && lead ? lead + '\n\n' + request.prompt : request.prompt;
-            inner = runAgent(node, { ...request, instructions, prompt, mcpUrl: relay.url }, onEvent);
+            inner = runAgent(node, { ...request, instructions, prompt, mcpUrl: relay.url, localMcpUrl: local?.url }, onEvent);
             await inner.done;
           } finally {
-            await copy?.close();
+            local?.close();
           }
         } finally {
           relay.close();

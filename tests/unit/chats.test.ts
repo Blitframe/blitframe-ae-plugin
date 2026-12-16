@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { memoryStore } from '../../src/core/store';
 import { Chats, type Message } from '../../src/panel/blitframe/chats';
+import type { Results } from '../../src/panel/blitframe/turnResults';
 import type { AgentEvent } from '../../src/core/agent/run';
 import type { Services } from '../../src/panel/services';
 
@@ -14,7 +15,7 @@ const open = (
   messages: Message[],
   events: AgentEvent[] = [],
   runAgent?: Services['runAgent'],
-  ended: ConstructorParameters<typeof Chats>[1] = () => Promise.resolve(null),
+  ended: ConstructorParameters<typeof Chats>[1] = (_ad, made) => Promise.resolve(made),
 ) => {
   const services = {
     store: memoryStore({ ['chat.' + key]: { messages, sessions: { claude: 's-1' } } }),
@@ -120,12 +121,12 @@ describe('saved chats', () => {
   });
 
   it('leaves no mark for a Stop while the finished reply is looked up', async () => {
-    let found: (v: null) => void = () => undefined;
+    let found: (v: Results) => void = () => undefined;
     const chats = open([], [{ kind: 'text', text: 'Done.' }], undefined, () => new Promise((r) => (found = r)));
     const sent = chats.send(key, ad, { ...request }, () => Promise.resolve(undefined));
     await new Promise((r) => setTimeout(r, 0));
     chats.stop(key);
-    found(null);
+    found({ role: 'results', variations: [], versions: [], pending: [], failed: 0 });
     await sent;
     expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'agent']);
   });

@@ -17,7 +17,7 @@ const shapeOf = (p: { width?: number | null; height?: number | null }) =>
 
 export interface AdState {
   working: boolean;
-  ready: number | null;
+  ready: string | null;
 }
 
 // The workspace's ads, newest first, with what is going on in each: an agent working, a version that finished while the person was
@@ -83,13 +83,7 @@ export function AdsHome({
 
   const card = (p: Project) => {
     const s = stateOf(p.id);
-    const sub = s.working
-      ? 'Working…'
-      : s.ready
-        ? 'Version ' + s.ready + ' ready'
-        : p.headVersionId
-          ? 'Made ' + ago(Date.parse(p.createdAt))
-          : 'No versions yet';
+    const sub = s.working ? 'Working…' : s.ready ? s.ready : p.headVersionId ? 'Made ' + ago(Date.parse(p.createdAt)) : 'No versions yet';
     return (
       <div
         key={p.id}

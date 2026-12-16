@@ -1,19 +1,20 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useServices } from '../services';
 import { Icon } from '../components/Icon';
 import { errorMessage } from '../hooks';
-import type { Chats, MadeVersion } from './chats';
+import type { Chats } from './chats';
 import type { Renders } from './useRenders';
 import { ResultPreview, type Previews } from './Previews';
-import { finished, type Results } from './turnResults';
-import { ResultSearch, variationLabel } from './VariationList';
+import { ResultSearch } from './ResultSearch';
+import { finished, variationTitle, type Final, type Results, type VersionRow } from './turnResults';
 
 export interface ChatSelection {
-  variation: string;
   version?: string;
+  hidden: ReadonlySet<string>;
+  find: (id: string) => VersionRow | undefined;
   previews: Previews;
   renders: Renders;
-  pick: (variation: string, version?: MadeVersion, headVersionId?: string) => void;
+  pick: (versionId: string) => void;
   refresh: () => void;
 }
 
@@ -56,7 +57,7 @@ function Pending({ id, project, chatKey, chats, refresh }: { id: string; project
   ) : (
     <div role="status" className="chat-step running">
       <Icon name="spinner" className="spin" />
-      <span>Creating variations…</span>
+      <span>Creating versions…</span>
       {progress && <span className="muted">{progress}</span>}
     </div>
   );
@@ -64,6 +65,7 @@ function Pending({ id, project, chatKey, chats, refresh }: { id: string; project
 
 export function ChatResults({
   results,
+  finals,
   space,
   selection,
   chats,
@@ -71,36 +73,28 @@ export function ChatResults({
   project,
 }: {
   results: Results;
+  finals: Final[];
   space: { width: number; height: number };
   selection: ChatSelection;
   chats: Chats;
   chatKey: string;
   project: string;
 }) {
-  const items = useMemo(
-    () => [
-      ...results.variations.map((v) => ({ id: v.headVersionId, variation: v.name, title: variationLabel(v.name), version: undefined })),
-      ...results.versions.map((v) => ({ id: v.id, variation: v.variation ?? 'main', title: 'Version ' + v.number, version: v })),
-    ],
-    [results],
-  );
+  const items = finals.map((v) => {
+    const name = selection.find(v.id)?.title ?? variationTitle(v.variation);
+    return { id: v.id, title: [v.number ? 'V' + v.number : '', name].filter(Boolean).join(' · ') || 'New version', text: v.message ?? '' };
+  });
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
-  const matches = useMemo(() => {
-    if (!query) return items;
-    const terms = query.split(/\s+/);
-    return items.filter(({ title, variation, version }) => {
-      const text = (version ? variationLabel(variation) + ' ' + title : title).toLowerCase();
-      return terms.every((term) => text.includes(term));
-    });
-  }, [items, query]);
+  const terms = query.split(/\s+/);
+  const matches = query ? items.filter(({ title, text }) => terms.every((term) => (title + ' ' + text).toLowerCase().includes(term))) : items;
 
   // A completed turn already has all the names and IDs. Give the scrollbar its
   // full extent, but only mount the visible rows and a small buffer on each side.
   const list = useRef<HTMLDivElement>(null);
   const searchable = items.length > 10;
   const compact = space.height < 84;
-  const longNames = useMemo(() => items.some((item) => item.title.length > 16), [items]);
+  const longNames = items.some((item) => item.title.length > 16);
   const columns = Math.min(Math.max(1, matches.length), space.width >= 552 ? 3 : space.width >= (longNames ? 376 : 316) ? 2 : 1);
   const rowHeight = compact ? Math.max(36, Math.min(42, Math.floor(space.height) - 26)) : 48;
   const headHeight = compact ? 26 : 34;
@@ -120,18 +114,13 @@ export function ChatResults({
     if (el && Math.floor(el.scrollTop / rowHeight) !== firstRow) el.scrollTop = firstRow * rowHeight;
   }, [firstRow, rowHeight, query]);
   const count = (n: number, term: string) => n + ' ' + term + (n === 1 ? '' : 's');
-  const title = [
-    results.variations.length ? count(results.variations.length, 'variation') : '',
-    results.versions.length ? count(results.versions.length, 'version') : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const title = count(items.length, 'version');
   return (
     <div className="chat-results" data-chat-results>
       {results.pending.map((id) => (
         <Pending key={id} id={id} project={project} chats={chats} chatKey={chatKey} refresh={selection.refresh} />
       ))}
-      {results.failed > 0 && <span className="muted">{count(results.failed, 'variation')} could not be created.</span>}
+      {results.failed > 0 && <span className="muted">{count(results.failed, 'version')} could not be created.</span>}
       {items.length > 0 && (
         <>
           <div className="result-head" data-compact={compact || undefined}>
@@ -180,18 +169,18 @@ export function ChatResults({
                     paddingTop: (start / columns) * rowHeight,
                   }}
                 >
-                  {matches.slice(start, end).map(({ id, variation, title, version }, i) => {
-                    const selected = variation === selection.variation && (!version || id === selection.version);
+                  {matches.slice(start, end).map(({ id, title, text }, i) => {
+                    const selected = id === selection.version;
                     return (
-                      <li key={variation + '/' + (version ? id : '')} aria-setsize={matches.length} aria-posinset={start + i + 1}>
+                      <li key={id} aria-setsize={matches.length} aria-posinset={start + i + 1}>
                         <button
                           type="button"
                           aria-pressed={selected}
-                          title={version ? variationLabel(variation) + ' · ' + title : title}
-                          aria-label={'Select ' + title + ' in ' + (version ? 'Versions' : 'Variations')}
-                          onClick={() => selection.pick(variation, version, id)}
+                          title={[title, text].filter(Boolean).join(' · ')}
+                          aria-label={'Select ' + title + ' in Versions'}
+                          onClick={() => selection.pick(id)}
                         >
-                          <ResultPreview id={id} renders={selection.renders} previews={selection.previews} number={version?.number}>
+                          <ResultPreview id={id} renders={selection.renders} previews={selection.previews}>
                             {(image) => image}
                           </ResultPreview>
                           <span className="ellipsis">{title}</span>

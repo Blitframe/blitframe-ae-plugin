@@ -34,8 +34,11 @@ const BM_EXPRESSION_SHIM = [
 
 // The panel turns exported expressions back into After Effects' own form before import (core/expressions/native.ts), so most arrive
 // without $bm_ calls and are applied as they are. The shim is only for one the panel could not read back.
-export function wrapLottieExpression(expr: unknown): string {
+export function wrapLottieExpression(expr: unknown, thirdValue?: number): string {
   var src = String(expr);
+  if (thirdValue !== undefined && !/value\.length\s*>\s*2/.test(src)) {
+    src = src.replace(/(^|[^\w.$])value\s*\[\s*2\s*\]/g, '$1(value.length > 2 ? value[2] : ' + thirdValue + ')');
+  }
   if (src.indexOf('$bm_') === -1) {
     return src;
   }
@@ -44,6 +47,49 @@ export function wrapLottieExpression(expr: unknown): string {
     return shim + src + '\n$bm_rt;';
   }
   return shim + src;
+}
+
+var expressionCount = 0;
+
+export function countExpressions(): number {
+  return expressionCount;
+}
+
+export function setExpression(aeProp: AeProperty, lottieProp: Lottie): void {
+  var dims = getPropertyDimensions(aeProp);
+  var thirdValue;
+  if (dims === 2 || dims === 3) {
+    thirdValue = Array.isArray(lottieProp.k) && typeof lottieProp.k[2] === 'number' ? lottieProp.k[2] : getPadValue(aeProp);
+  }
+  expressionCount++;
+  aeProp.expression = wrapLottieExpression(lottieProp.x, thirdValue);
+}
+
+function sameData(a: Lottie, b: Lottie): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a) && a.length !== b.length) return false;
+  for (var key in a) {
+    if (a.hasOwnProperty(key) && !sameData(a[key], b[key])) return false;
+  }
+  return true;
+}
+
+const JUMP_FRAMES = 0.05;
+
+export function separateCoincidentKeys(keys: Lottie[]): Lottie[] {
+  var result: Lottie[] = [];
+  var first = 0;
+  while (first < keys.length) {
+    var last = first;
+    while (last + 1 < keys.length && keys[first].t !== undefined && keys[last + 1].t === keys[first].t) last++;
+    if (last > first && keys[first].s !== undefined && !sameData(keys[first].s, keys[last].s)) {
+      result.push({ t: keys[first].t - JUMP_FRAMES, s: keys[first].s, h: 1 });
+    }
+    result.push(keys[last]);
+    first = last + 1;
+  }
+  return result;
 }
 
 export function orderLayersByInd(layers: Lottie[]): Lottie[] {
@@ -60,6 +106,16 @@ export function orderLayersByInd(layers: Lottie[]): Lottie[] {
   return sorted;
 }
 
+export function matteSourceIndex(layers: Lottie[], layerData: Lottie): number | undefined {
+  var above: Lottie = null;
+  var target: Lottie = null;
+  for (var i = 0; i < layers.length; i++) {
+    if (layers[i] === layerData && i > 0) above = layers[i - 1];
+    if (layerData.tp !== undefined && layers[i].ind === layerData.tp) target = layers[i];
+  }
+  return above && above.td && !(target && target.td) ? above.ind : layerData.tp;
+}
+
 // A frame rate must be positive and finite, or every time calculation divides by zero.
 export function validFrameRate(value: unknown, fallback: unknown): number {
   var n = Number(value);
@@ -67,12 +123,6 @@ export function validFrameRate(value: unknown, fallback: unknown): number {
   if (n > 0 && isFinite(n)) return n;
   if (fb > 0 && isFinite(fb)) return fb;
   return 30;
-}
-
-// Easing values come as "x": 0.167 or "x": [0.167]; ExtendScript does not coerce an array to a number (CEP_GOTCHAS.md #3).
-export function easeScalar(v: unknown): number {
-  if (Array.isArray(v)) return v[0];
-  return typeof v === 'number' ? v : 0;
 }
 
 // 1, 2, 3, 4 (an RGBA colour), or -1 when the property's value type is unknown (CEP_GOTCHAS.md #7).
@@ -143,6 +193,47 @@ export function keyIndexAtTime(aeProp: AeProperty, time: number): number {
   return -1;
 }
 
+export function setKeys(aeProp: AeProperty, times: number[], values: Lottie[]): void {
+  var batched = false;
+  if (times.length > 1) {
+    try {
+      aeProp.setValuesAtTimes(times, values);
+      batched = true;
+    } catch (e) {
+      batched = false;
+    }
+  }
+  if (batched) return;
+  for (var i = 0; i < times.length; i++) {
+    aeProp.setValueAtTime(times[i], values[i]);
+  }
+}
+
+export function keyIndices(aeProp: AeProperty, keyframes: Lottie[], frameRate: number): number[] {
+  var usable = 0;
+  var sorted = true;
+  var last = -Infinity;
+  for (var i = 0; i < keyframes.length; i++) {
+    if (keyframes[i].t === undefined || keyframes[i].s === undefined) continue;
+    usable++;
+    if (keyframes[i].t <= last) sorted = false;
+    last = keyframes[i].t;
+  }
+  var direct = sorted && aeProp.numKeys === usable;
+  var result: number[] = [];
+  var next = 1;
+  for (var k = 0; k < keyframes.length; k++) {
+    if (keyframes[k].t === undefined) {
+      result.push(-1);
+    } else if (direct) {
+      result.push(keyframes[k].s === undefined ? -1 : next++);
+    } else {
+      result.push(keyIndexAtTime(aeProp, keyframes[k].t / frameRate));
+    }
+  }
+  return result;
+}
+
 export function isSeparatedProp(lottieProp: Lottie): boolean {
   if (!lottieProp || lottieProp.s !== true) return false;
   if (typeof lottieProp.x === 'string') return false;
@@ -205,6 +296,26 @@ export function mapBlendMode(bm: number): BlendingMode {
       return BlendingMode.LUMINOSITY;
     case 16:
       return BlendingMode.ADD;
+    case 17:
+      return BlendingMode.HARD_MIX;
+    case 18:
+      return BlendingMode.LINEAR_BURN;
+    case 19:
+      return BlendingMode.DARKER_COLOR;
+    case 20:
+      return BlendingMode.LINEAR_DODGE;
+    case 21:
+      return BlendingMode.LIGHTER_COLOR;
+    case 22:
+      return BlendingMode.VIVID_LIGHT;
+    case 23:
+      return BlendingMode.LINEAR_LIGHT;
+    case 24:
+      return BlendingMode.PIN_LIGHT;
+    case 25:
+      return BlendingMode.SUBTRACT;
+    case 26:
+      return BlendingMode.DIVIDE;
     default:
       return BlendingMode.NORMAL;
   }
@@ -229,28 +340,4 @@ export function mapJustification(j: number): ParagraphJustification {
     default:
       return ParagraphJustification.CENTER_JUSTIFY;
   }
-}
-
-// Lottie writes "linear" easing as 0.167/0.833 (or 0/1); text animator easing uses this, mirroring the inline check in applyProperty.
-function easeAxis(v: Lottie, axis: 'x' | 'y', fallback: number): number {
-  if (v[axis] !== undefined) return easeScalar(v[axis]);
-  if (Array.isArray(v)) return v[0];
-  return fallback;
-}
-
-export function isLinearEaseLottie(oVal: Lottie, iVal: Lottie): boolean {
-  var tol = 0.02;
-  var isLinearOut = true,
-    isLinearIn = true;
-  if (oVal) {
-    var oX = easeAxis(oVal, 'x', 0);
-    var oY = easeAxis(oVal, 'y', 0);
-    if (!(Math.abs(oX - 0.167) < tol && Math.abs(oY - 0.167) < tol) && !(Math.abs(oX) < tol && Math.abs(oY) < tol)) isLinearOut = false;
-  }
-  if (iVal) {
-    var iX = easeAxis(iVal, 'x', 1);
-    var iY = easeAxis(iVal, 'y', 1);
-    if (!(Math.abs(iX - 0.833) < tol && Math.abs(iY - 0.833) < tol) && !(Math.abs(iX - 1) < tol && Math.abs(iY - 1) < tol)) isLinearIn = false;
-  }
-  return !!((oVal || iVal) && isLinearOut && isLinearIn);
 }

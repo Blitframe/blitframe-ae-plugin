@@ -13,6 +13,7 @@ export function UploadDialog({
   activeId,
   linkOf,
   openAd,
+  titleOf,
   onSend,
   onClose,
 }: {
@@ -22,6 +23,7 @@ export function UploadDialog({
   activeId: number | null;
   linkOf: (c: CompositionInfo) => BlitframeLink | null;
   openAd: AdRef | null;
+  titleOf: (ad: AdRef) => string;
   onSend: (comp: CompositionInfo, to: Link) => void;
   onClose: () => void;
 }) {
@@ -161,7 +163,7 @@ export function UploadDialog({
                 <select aria-label="Send to" value={target} onChange={(e) => setSelection(e.target.value)}>
                   {choices.map((a) => (
                     <option key={idOf(a)} value={idOf(a)}>
-                      {a.name} · {a.variation}
+                      {[a.name, titleOf(a)].filter(Boolean).join(' · ')}
                     </option>
                   ))}
                   <option value="new">New composition</option>

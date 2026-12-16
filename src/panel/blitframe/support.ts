@@ -1,4 +1,5 @@
 import type { Chat, MadeVersion } from './chats';
+import { variationTitle } from './turnResults';
 
 // Do not serialize chat storage. Tool inputs, raw output, attachment locations, sessions
 // and API identifiers are private. Free text still needs the user's review.
@@ -14,7 +15,7 @@ export function redact(text: string) {
 export function supportText(chat: Chat, composition: string, environment: string) {
   const lines = [environment, 'Composition · ' + composition];
   const version = (v: MadeVersion) =>
-    lines.push('Version ' + v.number + ' · ' + (v.variation === 'main' ? 'Original' : (v.variation ?? 'Original')) + ' · ' + v.message);
+    lines.push(['Version ' + v.number, variationTitle(v.variation ?? 'main'), v.message].filter(Boolean).join(' · '));
   for (const m of chat.messages) {
     lines.push('');
     switch (m.role) {
@@ -27,7 +28,7 @@ export function supportText(chat: Chat, composition: string, environment: string
               t.agent,
               'Requested ' + t.model,
               'Reported ' + (t.actual ?? 'unknown'),
-              t.variation === 'main' ? 'Original' : t.variation,
+              variationTitle(t.variation),
               t.before ? 'Latest before edit v' + t.before : '',
               t.workingCopy ? 'Working copy ' + t.workingCopy : '',
               t.ms === undefined ? '' : t.ms + ' ms',
@@ -56,8 +57,8 @@ export function supportText(chat: Chat, composition: string, environment: string
         break;
       case 'results':
         m.versions.forEach(version);
-        lines.push(m.variations.length + ' variations · ' + m.failed + ' failed · ' + m.pending.length + ' batches pending');
-        for (const v of m.variations) lines.push('• ' + v.name);
+        lines.push(m.variations.length + ' in batches · ' + m.failed + ' failed · ' + m.pending.length + ' batches pending');
+        for (const v of m.variations) lines.push('• ' + variationTitle(v.name));
         break;
     }
   }
