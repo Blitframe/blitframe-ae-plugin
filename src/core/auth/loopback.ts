@@ -18,13 +18,6 @@ export interface Loopback {
   close(): void;
 }
 
-export class SignInTimedOut extends Error {
-  constructor() {
-    super('The sign-in was not finished within five minutes.');
-    this.name = 'SignInTimedOut';
-  }
-}
-
 const PAGE_DONE =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
   '<title>Blitframe for After Effects</title><style>body{font:16px/1.5 system-ui,sans-serif;margin:0;display:grid;place-items:center;' +
@@ -36,7 +29,7 @@ function page(title: string, text: string): string {
   return PAGE_DONE.replace('%TITLE%', title).replace('%TEXT%', text);
 }
 
-export function listenForCallback(node: Pick<NodeApis, 'http'>, timeoutMs = 5 * 60_000): Promise<Loopback> {
+export function listenForCallback(node: Pick<NodeApis, 'http'>): Promise<Loopback> {
   return new Promise((resolveListener, rejectListener) => {
     let finish: (value: Callback) => void = () => undefined;
     let fail: (err: Error) => void = () => undefined;
@@ -48,20 +41,11 @@ export function listenForCallback(node: Pick<NodeApis, 'http'>, timeoutMs = 5 * 
     let settled = false;
     let port = 0;
     const close = () => {
-      clearTimeout(timer);
       // Node 18.2 and later can drop open keep-alive connections at once; older ones close each as its response ends.
       (server as (Server & { closeAllConnections?: () => void }) | null)?.closeAllConnections?.();
       server?.close();
       server = null;
     };
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        close();
-        fail(new SignInTimedOut());
-      }
-    }, timeoutMs);
-
     server = node.http.createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://127.0.0.1:' + port);
       // Only this exact address answers: a page elsewhere cannot guess it, and a request for another host name is not ours.

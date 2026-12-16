@@ -5,12 +5,14 @@ import type { ImportPayload, ImportResult } from '../shared/bridge';
 import { importLottie } from './importer/build';
 import {
   exporterAssetProcessed,
+  exporterCanWriteFiles,
   exporterCancel,
   exporterExpressionProcessed,
   exporterRender,
   exporterSetFonts,
   exporterTemporaryFolder,
   loadExporter,
+  openScriptingSettings,
 } from './exporter';
 import {
   compositions,
@@ -68,6 +70,8 @@ const functions = {
   exporterAssetProcessed: exporterAssetProcessed,
   exporterExpressionProcessed: exporterExpressionProcessed,
   exporterTemporaryFolder: exporterTemporaryFolder,
+  exporterCanWriteFiles: exporterCanWriteFiles,
+  openScriptingSettings: openScriptingSettings,
 };
 
 export type HostFunctions = typeof functions;

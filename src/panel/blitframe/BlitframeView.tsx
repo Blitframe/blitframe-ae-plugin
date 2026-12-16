@@ -198,7 +198,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const checkAgents = useCallback(async () => {
     setCheckingAgents(true);
     try {
-      setAgents(await services.agents());
+      setAgents(await services.agents(true));
     } catch {
       setAgents([]);
     }

@@ -397,6 +397,12 @@ export function ChatView({
                 )}
               </div>
             );
+          if (m.role === 'stopped')
+            return (
+              <div className="chat-msg muted" key={i} data-chat-msg="stopped">
+                Stopped
+              </div>
+            );
           if (m.role === 'agent')
             return (
               <div className="chat-msg agent" key={i} data-chat-msg="agent">
@@ -516,7 +522,7 @@ export function ChatView({
         })}
         {cut && (
           <div className="chat-msg error" data-chat-cut>
-            After Effects closed while {agent?.name ?? 'the agent'} was working, so it stopped.{' '}
+            The panel closed while {agent?.name ?? 'the agent'} was working, so it stopped.{' '}
             <button className="link" disabled={!canSend} onClick={() => submit('Continue', [])} data-chat-continue>
               Continue
             </button>
@@ -531,7 +537,9 @@ export function ChatView({
         )}
         {waiting.map((q) => (
           <div key={q.id} className="chat-msg user chat-waiting" data-chat-wait>
-            {q.shown.text}
+            <span className="waiting-text" title={q.shown.text}>
+              {q.shown.text}
+            </span>
             {!!q.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
             <div className="waiting-actions">
               <span>{failure ? 'On hold' : 'Waiting for upload'}</span>

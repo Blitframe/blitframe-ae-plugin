@@ -502,6 +502,12 @@ export function useExports(
     setClash(null);
   };
 
+  const saveText =
+    notice &&
+    (notice.neverSaved
+      ? 'Save the project first: a project that has never been saved cannot be exported.'
+      : 'Save the project first: the colours of its ' + plural(notice.gradients, 'gradient', 'gradients') + ' are read from the saved file.');
+
   const banners = (
     <>
       {clash && (
@@ -515,11 +521,7 @@ export function useExports(
 
       {notice && (
         <div className="banner" data-save-notice>
-          <p>
-            {notice.neverSaved
-              ? 'Save the project first: a project that has never been saved cannot be exported.'
-              : 'Save the project first: the colours of its ' + plural(notice.gradients, 'gradient', 'gradients') + ' are read from the saved file.'}
-          </p>
+          <p title={saveText || undefined}>{saveText}</p>
           <button onClick={() => void saveAndExport(notice.target, notice.list, notice.quiet, notice.to)}>Save and export</button>
           {onComplete && <button onClick={finish}>Cancel upload</button>}
           {!notice.neverSaved && (
@@ -556,11 +558,16 @@ export function useExports(
   const progress = running && quietRun ? { step: current?.step ?? '', fraction: current?.fraction ?? null, importing: !!current?.importing } : null;
 
   const retryExport =
-    onComplete && run && !run.items[0]?.result?.ok
+    run && !run.items[0]?.result?.ok && (onComplete || run.items[0]?.result?.scriptsBlocked)
       ? () => {
           cleanup();
           setRun(null);
-          void requestExport(run.target, [run.items[0].comp], true, destination.current ?? undefined);
+          void requestExport(
+            run.target,
+            run.items.filter((i) => i.state !== 'done').map((i) => i.comp),
+            !!onComplete,
+            destination.current ?? undefined,
+          );
         }
       : undefined;
   const issue = failed && run && !run.items[0].fix ? run.items[0] : null;
@@ -588,8 +595,16 @@ export function useExports(
       issue && onComplete
         ? {
             message: issue.error || 'The composition could not be sent.',
-            retry: () => (issue.result?.ok ? void resend(0) : retryExport?.()),
-            retryLabel: issue.resume ? 'Check status' : issue.result?.ok ? 'Retry upload' : 'Retry export',
+            retry: issue.result?.scriptsBlocked
+              ? () => void host.openScriptingSettings().then((allowed) => allowed && retryExport?.())
+              : () => (issue.result?.ok ? void resend(0) : retryExport?.()),
+            retryLabel: issue.resume
+              ? 'Check status'
+              : issue.result?.scriptsBlocked
+                ? 'Open settings'
+                : issue.result?.ok
+                  ? 'Retry upload'
+                  : 'Retry export',
             dismiss: finish,
           }
         : undefined,

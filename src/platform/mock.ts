@@ -472,6 +472,7 @@ export function createMockServices(params: URLSearchParams): Services {
         ],
         fonts: [],
         reportPath: null,
+        scriptsBlocked: false,
       };
     },
     async cancel() {
@@ -554,6 +555,7 @@ export function createMockServices(params: URLSearchParams): Services {
         return true;
       },
       selectedProperties: async () => [],
+      openScriptingSettings: async () => true,
       importProject: async (): Promise<ImportResult> => {
         for (let done = 4; done <= 32; done += 7) {
           await sleep(state === 'importing' ? 60000 : 120);

@@ -30,6 +30,7 @@ export type Message =
   | { role: 'agent'; text: string }
   | { role: 'steps'; steps: Step[] }
   | { role: 'error'; text: string }
+  | { role: 'stopped' }
   | Results
   | { role: 'version'; version: MadeVersion };
 
@@ -104,7 +105,10 @@ export class Chats {
   private cache = new Map<string, Chat>();
   private drafts = new Map<string, Draft>();
   private gone = new Set<string>();
-  private runs = new Map<string, { handle: RunHandle; ad: AdRef; request: TurnRequest; launching: boolean; resumed: boolean; stopping: boolean }>();
+  private runs = new Map<
+    string,
+    { handle: RunHandle; ad: AdRef; request: TurnRequest; launching: boolean; resumed: boolean; stopping: boolean; stopped: boolean }
+  >();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
   private queues = new Map<string, { item: Queued; ad: AdRef; before: () => Promise<Version | undefined>; instructions: () => string }[]>();
   private listeners = new Set<() => void>();
@@ -232,7 +236,11 @@ export class Chats {
 
   stop(key: string) {
     this.queues.delete(key);
-    this.runs.get(key)?.handle.cancel();
+    const run = this.runs.get(key);
+    if (run) {
+      if (!run.handle.answered?.()) run.stopped = true;
+      run.handle.cancel();
+    }
     this.emit();
   }
 
@@ -254,7 +262,8 @@ export class Chats {
       this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'user', ...message.shown }] });
       return;
     }
-    const last = this.queues.get(key)?.at(-1);
+    const queue = this.queues.get(key);
+    const last = queue?.[queue.length - 1];
     if (run.stopping && last && last.ad.variation === ad.variation && last.item.request.model === message.request.model) {
       last.item.request.prompt += '\n\nUpdated instructions: ' + message.request.prompt;
       last.item.shown = { text: last.item.shown.text + '\n' + message.shown.text, files: [...last.item.shown.files, ...message.shown.files] };
@@ -314,6 +323,7 @@ export class Chats {
       launching: false,
       resumed: false,
       stopping: false,
+      stopped: false,
     };
     this.runs.set(key, active);
     this.emit();
@@ -416,6 +426,7 @@ export class Chats {
   }
 
   private async finish(key: string, ad: AdRef, made: MadeVersion[] | null, before: number, group?: Results) {
+    const stopped = this.runs.get(key)?.stopped;
     const shown = await this.ended(ad, made, before).catch(() => null);
     const messages = this.get(key).messages.slice();
     if (group && (group.variations.length || group.pending.length || group.failed || group.versions.length > 1)) {
@@ -427,6 +438,8 @@ export class Chats {
         group.versions.push({ variation: ad.variation, ...shown });
       messages.push(group);
     } else if (shown) messages.push({ role: 'version', version: { variation: ad.variation, ...shown } });
+    // An error stays last, where it offers to try again.
+    if (stopped && messages[messages.length - 1]?.role !== 'error') messages.push({ role: 'stopped' });
     this.runs.delete(key);
     this.set(key, { ...this.get(key), messages, running: false });
     this.sendNext(key);

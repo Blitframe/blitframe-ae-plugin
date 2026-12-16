@@ -1,14 +1,14 @@
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LEGACY, PRODUCTION, type ServiceConfig } from '../../src/core/auth/config';
-import { withFileLock } from '../../src/core/auth/lock';
+import { releaseLocks, withFileLock } from '../../src/core/auth/lock';
 import { listenForCallback } from '../../src/core/auth/loopback';
 import { discover, readIdToken } from '../../src/core/auth/oidc';
 import { panelSession } from '../../src/core/auth/panelSession';
 import { codeChallenge, randomToken } from '../../src/core/auth/pkce';
-import { connectionFolder, memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
+import { chooseSecretStore, connectionFolder, memorySecretStore, windowsSecretStore } from '../../src/core/auth/secretStore';
 import { Connection, type ConnectionState } from '../../src/core/auth/session';
 import { createHttp } from '../../src/core/net/http';
 import { fakeServer, json, node, tempDir, type FakeServer } from './support';
@@ -101,9 +101,13 @@ describe('loopback listener', () => {
     await expect(get(loop.redirectUri + '?code=again')).rejects.toThrow();
   });
 
-  it('gives up after its time', async () => {
-    const loop = await listenForCallback(node, 50);
-    await expect(loop.result).rejects.toThrow('five minutes');
+  it('still takes the answer when the sign-in took longer than five minutes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const loop = await listenForCallback(node);
+    vi.advanceTimersByTime(30 * 60_000);
+    vi.useRealTimers();
+    expect((await get(loop.redirectUri + '?code=late&state=s1')).status).toBe(200);
+    await expect(loop.result).resolves.toMatchObject({ code: 'late', state: 's1' });
   });
 });
 
@@ -166,6 +170,37 @@ describe('file lock', () => {
     await expect(withFileLock(node, lock, async () => 'done')).resolves.toBe('done');
   });
 
+  it('lets go of the locks of a panel that is closing', async () => {
+    const lock = path.join(tempDir(), 'x.lock');
+    let entered: () => void = () => undefined;
+    const inside = new Promise<void>((r) => (entered = r));
+    void withFileLock(node, lock, () => {
+      entered();
+      return new Promise<void>(() => undefined);
+    });
+    await inside;
+    releaseLocks(node);
+    await expect(withFileLock(node, lock, async () => 'next', { waitMs: 200 })).resolves.toBe('next');
+  });
+
+  it('leaves a lock that another After Effects took over', async () => {
+    const lock = path.join(tempDir(), 'x.lock');
+    let entered: () => void = () => undefined;
+    let leave: () => void = () => undefined;
+    const inside = new Promise<void>((r) => (entered = r));
+    const held = withFileLock(node, lock, () => {
+      entered();
+      return new Promise<void>((r) => (leave = r));
+    });
+    await inside;
+    fs.writeFileSync(lock, '12345');
+    releaseLocks(node);
+    expect(fs.readFileSync(lock, 'utf8')).toBe('12345');
+    leave();
+    await held;
+    expect(fs.readFileSync(lock, 'utf8')).toBe('12345');
+  });
+
   it('works on the first run, before its folder exists', async () => {
     const lock = path.join(tempDir(), 'not-yet', 'x.lock');
     await expect(withFileLock(node, lock, async () => 'done')).resolves.toBe('done');
@@ -189,6 +224,135 @@ describe.runIf(process.platform === 'win32')('Windows secret store', () => {
     await expect(windowsSecretStore(node, file).read()).resolves.toBeNull();
     expect(fs.existsSync(file)).toBe(false);
   });
+});
+
+// A Mac's login Keychain as `security` answers it: find-generic-password exits 44 for a missing item, -i reads commands on its input.
+function macKeychain(locked = false) {
+  const state = { locked };
+  const items = new Map<string, string>();
+  const argv: string[][] = [];
+  const mac = {
+    ...node,
+    os: { ...node.os, platform: () => 'darwin' },
+    childProcess: {
+      execFile: (file: string, args: string[], _options: object, cb: (err: (Error & { code?: number }) | null, out: string) => void) => {
+        argv.push(args);
+        const fail = (code: number) => cb(Object.assign(new Error('security failed'), { code }), '');
+        const stdin = {
+          on: () => stdin,
+          end: (input: string) => {
+            if (file !== '/usr/bin/security') return fail(1);
+            if (state.locked) return fail(51);
+            if (args[0] === 'find-generic-password') {
+              const value = items.get(args[2] + '/' + args[4]);
+              return value === undefined ? fail(44) : cb(null, value + '\n');
+            }
+            const add = /^add-generic-password -s '([^']*)' -a '([^']*)' -w (\S+)\n$/.exec(input);
+            if (args[0] !== '-i' || !add || items.has(add[1] + '/' + add[2])) return fail(1);
+            items.set(add[1] + '/' + add[2], add[3]);
+            cb(null, '');
+          },
+        };
+        return { stdin };
+      },
+    },
+  } as unknown as typeof node;
+  return { mac, items, argv, state };
+}
+
+describe('macOS secret store', () => {
+  it('seals with a key kept in the Keychain, which reads back after a restart', async () => {
+    const { mac, items, argv } = macKeychain();
+    const file = path.join(tempDir(), 'connection.dat');
+    const store = await chooseSecretStore(mac, file);
+    expect(store.persistent).toBe(true);
+    await store.write('{"refreshToken":"secret-value-123"}');
+    expect(fs.readFileSync(file, 'utf8')).not.toContain('secret-value-123');
+    await expect((await chooseSecretStore(mac, file)).read()).resolves.toBe('{"refreshToken":"secret-value-123"}');
+    expect(items.size).toBe(1);
+    const [key] = [...items.values()];
+    expect(argv.flat().some((a) => a.includes(key))).toBe(false);
+  });
+
+  it('drops a file sealed with a key the Keychain no longer has', async () => {
+    const file = path.join(tempDir(), 'connection.dat');
+    await (await chooseSecretStore(macKeychain().mac, file)).write('{"refreshToken":"secret-value-123"}');
+    await expect((await chooseSecretStore(macKeychain().mac, file)).read()).resolves.toBeNull();
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('follows the key in the Keychain when another After Effects replaced it', async () => {
+    const { mac, items } = macKeychain();
+    const file = path.join(tempDir(), 'connection.dat');
+    const first = await chooseSecretStore(mac, file);
+    items.clear();
+    const second = await chooseSecretStore(mac, file);
+    await second.write('{"refreshToken":"one"}');
+    await expect(first.read()).resolves.toBe('{"refreshToken":"one"}');
+    await first.write('{"refreshToken":"two"}');
+    await expect(second.read()).resolves.toBe('{"refreshToken":"two"}');
+  });
+
+  it('reads and writes without asking the Keychain again', async () => {
+    const { mac, argv } = macKeychain();
+    const store = await chooseSecretStore(mac, path.join(tempDir(), 'connection.dat'));
+    const asked = argv.length;
+    await store.write('{"refreshToken":"secret-value-123"}');
+    await expect(store.read()).resolves.toBe('{"refreshToken":"secret-value-123"}');
+    expect(argv.length).toBe(asked);
+  });
+
+  it('keeps a file sealed with a newer key while the Keychain is locked', async () => {
+    const { mac, items, state } = macKeychain();
+    const file = path.join(tempDir(), 'connection.dat');
+    const first = await chooseSecretStore(mac, file);
+    items.clear();
+    await (await chooseSecretStore(mac, file)).write('{"refreshToken":"one"}');
+    state.locked = true;
+    await expect(first.read()).resolves.toBeNull();
+    expect(fs.existsSync(file)).toBe(true);
+    state.locked = false;
+    await expect(first.read()).resolves.toBe('{"refreshToken":"one"}');
+  });
+
+  it('reads with the key it has while the Keychain is locked, and keeps the file', async () => {
+    const { mac, state } = macKeychain();
+    const store = await chooseSecretStore(mac, path.join(tempDir(), 'connection.dat'));
+    await store.write('{"refreshToken":"secret-value-123"}');
+    state.locked = true;
+    await expect(store.read()).resolves.toBe('{"refreshToken":"secret-value-123"}');
+  });
+
+  it('keeps the connection in memory when the Keychain refuses, and leaves its key alone', async () => {
+    const { mac, argv } = macKeychain(true);
+    const store = await chooseSecretStore(mac, path.join(tempDir(), 'connection.dat'));
+    expect(store.persistent).toBe(false);
+    expect(argv.some((a) => a[0] === '-i')).toBe(false);
+  });
+});
+
+// CI's macOS job makes a throwaway keychain the default one and names it here; elsewhere these would touch the person's own Keychain.
+const keychain = process.env.BLITFRAME_TEST_KEYCHAIN;
+
+describe.runIf(process.platform === 'darwin' && !!keychain)('the real macOS Keychain', () => {
+  it('seals the connection with a key kept in the Keychain, and reads it back after a restart', async () => {
+    const file = path.join(tempDir(), 'connection.dat');
+    const store = await chooseSecretStore(node, file);
+    expect(store.persistent).toBe(true);
+    await store.write('{"refreshToken":"secret-value-123"}');
+    expect(fs.readFileSync(file, 'utf8')).not.toContain('secret-value-123');
+    await expect((await chooseSecretStore(node, file)).read()).resolves.toBe('{"refreshToken":"secret-value-123"}');
+  });
+
+  it('opens with the connection in memory while the Keychain is locked', async () => {
+    node.childProcess.execFileSync('/usr/bin/security', ['lock-keychain', keychain!]);
+    try {
+      const store = await chooseSecretStore(node, path.join(tempDir(), 'connection.dat'));
+      expect(store.persistent).toBe(false);
+    } finally {
+      node.childProcess.execFileSync('/usr/bin/security', ['unlock-keychain', '-p', process.env.BLITFRAME_TEST_KEYCHAIN_PASSWORD ?? '', keychain!]);
+    }
+  }, 60_000);
 });
 
 // The platform's sign-in, faked: discovery, authorize (answered by "the browser" below), token and revocation.
@@ -309,14 +473,14 @@ describe('connection', () => {
     };
     const secrets = memorySecretStore();
     const dir = tempDir();
-    const make = () =>
+    const make = (openBrowser = issuer.browser(options.browser)) =>
       new Connection({
         node,
         http: createHttp(node, 'test'),
         config,
         secrets,
         lockPath: path.join(dir, 'c.lock'),
-        openBrowser: issuer.browser(options.browser),
+        openBrowser,
       });
     return { issuer, secrets, make };
   }
@@ -404,6 +568,31 @@ describe('connection', () => {
     expect(connection.current.status).toBe('error');
     await new Promise((r) => setTimeout(r, 50));
     expect(issuer.revoked).toEqual(['rt-1']);
+  });
+
+  it('forgets the last sign-in error when the next sign-in is cancelled', async () => {
+    const { make } = await setup({ browser: 'deny' });
+    const connection = make();
+    await connection.connect();
+    expect(connection.current.status).toBe('error');
+    const again = connection.connect();
+    connection.cancelConnect();
+    await again;
+    expect(connection.current.status).toBe('signedOut');
+  });
+
+  it('keeps the connection when the sign-in after a failed workspace switch is cancelled', async () => {
+    const { make, issuer } = await setup();
+    let answer: 'allow' | 'deny' = 'allow';
+    const connection = make((url) => issuer.browser(answer)(url));
+    await connection.connect();
+    answer = 'deny';
+    await connection.connect({ chooseWorkspace: true });
+    expect(connection.current.status).toBe('error');
+    const again = connection.connect();
+    connection.cancelConnect();
+    await again;
+    expect(connection.current).toMatchObject({ status: 'signedIn', identity: { workspaceName: 'Northwind' } });
   });
 
   it('says so when the person declines', async () => {

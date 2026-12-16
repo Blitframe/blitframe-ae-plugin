@@ -467,7 +467,9 @@ export function VersionsPanel({
                   <span className="ellipsis" title={'Replace ' + replaceName}>
                     Replace {replaceName}
                   </span>
-                  <span className="muted ellipsis">Layers that use it switch to version {selected.number}</span>
+                  <span className="muted ellipsis" title={'Layers that use it switch to version ' + selected.number}>
+                    Layers that use it switch to version {selected.number}
+                  </span>
                 </button>
               </div>
             )}

@@ -1,7 +1,8 @@
 import type { NodeApis } from '../node';
 
 // Where the connection is kept between sessions. On Windows the operating system encrypts it for the current user (DPAPI), through
-// PowerShell, with the secret on standard input and never on a command line. Anything else keeps it in memory for the session only:
+// PowerShell, with the secret on standard input and never on a command line. On macOS it is encrypted with a random key kept in the
+// user's Keychain, which `security` stores the same way, from standard input. Anything else keeps it in memory for the session only:
 // nothing is ever written unprotected. This guards against other users and a copied disk, not against a program running as the same
 // user, which no desktop app that stays signed in can.
 
@@ -75,7 +76,7 @@ function sealedFileStore(
   node: Pick<NodeApis, 'fs' | 'path'>,
   file: string,
   seal: (value: string) => Promise<string>,
-  unseal: (sealed: string) => Promise<string>,
+  unseal: (sealed: string) => Promise<string | null>,
 ): SecretStore {
   return {
     persistent: true,
@@ -112,10 +113,81 @@ export function windowsSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 
   );
 }
 
-// Falls back to memory when the encryption is unavailable (PowerShell blocked by policy, say), rather than writing anything in the clear.
-export async function chooseSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 'path' | 'os'>, file: string): Promise<SecretStore> {
-  if (node.os.platform() !== 'win32') return memorySecretStore();
+const KEYCHAIN_ACCOUNT = 'connection key';
+
+function security(node: Pick<NodeApis, 'childProcess'>, args: string[], input = ''): Promise<string> {
+  return new Promise((resolve, reject) => {
+    // A locked Keychain asks for its password and waits; the panel does not start until this returns.
+    const child = node.childProcess.execFile('/usr/bin/security', args, { timeout: 30_000 }, (err, stdout) =>
+      err ? reject(err) : resolve(String(stdout).trim()),
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+// `security` reads the key back without asking, because the Keychain item is its own.
+async function keychainKey(node: Pick<NodeApis, 'childProcess' | 'crypto'>): Promise<Buffer> {
+  const find = async () => {
+    const key = Buffer.from(await security(node, ['find-generic-password', '-s', ENTROPY, '-a', KEYCHAIN_ACCOUNT, '-w']), 'base64');
+    if (key.length !== 32) throw new Error('The Keychain holds another key.');
+    return key;
+  };
   try {
+    return await find();
+  } catch (err) {
+    // 44 means there is no key yet. A locked or refused Keychain is no reason to replace the key the saved connection needs.
+    if ((err as { code?: unknown }).code !== 44) throw err;
+  }
+  const key = node.crypto.randomBytes(32);
+  try {
+    await security(node, ['-i'], "add-generic-password -s '" + ENTROPY + "' -a '" + KEYCHAIN_ACCOUNT + "' -w " + key.toString('base64') + '\n');
+    return key;
+  } catch {
+    // Another After Effects added it first.
+    return find();
+  }
+}
+
+// The key is read once: a locked Keychain would otherwise hold every refresh, and the lock with it. A file this key cannot open sends it back
+// to the Keychain, where another After Effects may have replaced the key.
+function keychainSecretStore(node: Pick<NodeApis, 'childProcess' | 'crypto' | 'fs' | 'path'>, file: string, key: Buffer): SecretStore {
+  const open = (sealed: string, using: Buffer) => {
+    const bytes = Buffer.from(sealed, 'base64');
+    const decipher = node.crypto.createDecipheriv('aes-256-gcm', using, bytes.subarray(0, 12), { authTagLength: 16 });
+    decipher.setAuthTag(bytes.subarray(12, 28));
+    return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
+  };
+  return sealedFileStore(
+    node,
+    file,
+    async (value) => {
+      const iv = node.crypto.randomBytes(12);
+      const cipher = node.crypto.createCipheriv('aes-256-gcm', key, iv);
+      const data = Buffer.concat([cipher.update(value, 'utf8'), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64');
+    },
+    async (sealed) => {
+      try {
+        return open(sealed, key);
+      } catch (err) {
+        const latest = await keychainKey(node).catch(() => null);
+        // The file may well be good once the Keychain answers.
+        if (!latest) return null;
+        if (latest.equals(key)) throw err;
+        key = latest;
+        return open(sealed, key);
+      }
+    },
+  );
+}
+
+// Falls back to memory when the encryption is unavailable (PowerShell blocked by policy or a locked Keychain, say), rather than writing
+// anything in the clear.
+export async function chooseSecretStore(node: Pick<NodeApis, 'childProcess' | 'crypto' | 'fs' | 'path' | 'os'>, file: string): Promise<SecretStore> {
+  try {
+    if (node.os.platform() === 'darwin') return keychainSecretStore(node, file, await keychainKey(node));
+    if (node.os.platform() !== 'win32') return memorySecretStore();
     const probe = await powershell(node, PROTECT, 'probe');
     if (!probe) return memorySecretStore();
     return windowsSecretStore(node, file);

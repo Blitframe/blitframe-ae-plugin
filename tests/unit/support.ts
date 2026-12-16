@@ -16,6 +16,15 @@ export function tempDir(prefix = 'bf-test-'): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
+export const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 export interface FakeServer {
   url: string;
   close(): Promise<void>;

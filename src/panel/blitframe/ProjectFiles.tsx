@@ -141,7 +141,8 @@ export function ProjectFiles({ attached, onAdd, onClose }: { attached: string[];
             const { name, path, folder } = item;
             const added = attached.includes(path);
             const file = nameOf(path);
-            const directory = path.split(/[\\/]/).at(-2);
+            const parts = path.split(/[\\/]/);
+            const directory = parts[parts.length - 2];
             const source = [added && 'Attached', folder, directory && directory !== folder && directory, name !== file && name]
               .filter(Boolean)
               .join(' · ');

@@ -15,6 +15,7 @@ import { extensionId } from '../shared/ids';
 import { LEGACY, LOCAL, PRODUCTION, projectUrl, type ServiceConfig } from '../core/auth/config';
 import { panelSession } from '../core/auth/panelSession';
 import { chooseSecretStore, connectionFolder } from '../core/auth/secretStore';
+import { releaseLocks } from '../core/auth/lock';
 import { Connection } from '../core/auth/session';
 import { BlitframeApi } from '../core/blitframe/api';
 import { fetchVersion, importFolder } from '../core/blitframe/fetch';
@@ -38,6 +39,7 @@ import { writeEmbeddedImages } from '../core/files/embedded';
 import type { HostApi, Services } from '../panel/services';
 import { copyText } from './clipboard';
 import { readProjectItems } from './compositions';
+import { undoInTextBoxes } from './undo';
 
 const HELP_URL = 'https://blitframe.com/docs/after-effects';
 
@@ -81,6 +83,7 @@ function evalFile(cs: CSInterface, path: string): Promise<string> {
 }
 
 export async function createCepServices(): Promise<Services> {
+  window.addEventListener('keydown', undoInTextBoxes);
   const cs = new CSInterface();
   const root = cs.getSystemPath(SystemPath.EXTENSION).replace(/\\/g, '/');
   const nodeRequire: (id: string) => any = (window as any).cep_node?.require ?? (window as any).require;
@@ -95,6 +98,7 @@ export async function createCepServices(): Promise<Services> {
   };
   const modules = (name: string) => nodeRequire(root + '/node_modules/' + name);
   const zip: ZipModules = { yazl: modules('yazl'), yauzl: modules('yauzl') };
+  window.addEventListener('pagehide', () => releaseLocks(node));
 
   // The panel's own functions first, then the exporter, which recreates its namespace on every load.
   await evalFile(cs, root + '/jsx/index.js');
@@ -145,13 +149,18 @@ export async function createCepServices(): Promise<Services> {
     exporterAssetProcessed: (isAudio, jpg, encoded) => call<void>('exporterAssetProcessed', isAudio, jpg, encoded),
     exporterExpressionProcessed: (processed, id) => call<void>('exporterExpressionProcessed', processed, id),
     exporterTemporaryFolder: () => call<string>('exporterTemporaryFolder'),
+    exporterCanWriteFiles: () => call<boolean>('exporterCanWriteFiles'),
+    openScriptingSettings: () => call<boolean>('openScriptingSettings').catch(() => false),
   };
 
   const release = __BLITFRAME_RELEASE__;
   const hostVersion = await call<string>('hostVersion').catch(() => 'unknown');
   const version = String(cs.getExtensions?.([extensionId])?.[0]?.version ?? '') || readVersion(node, root);
   const http = createHttp(node, 'BlitframeAfterEffects/' + version + ' (After Effects ' + hostVersion + '; ' + node.os.platform() + ')');
-  const appData = process.env.APPDATA ?? node.path.join(node.os.homedir(), 'AppData', 'Roaming');
+  const appData =
+    node.os.platform() === 'darwin'
+      ? node.path.join(node.os.homedir(), 'Library', 'Application Support')
+      : node.path.join(node.os.homedir(), 'AppData', 'Roaming');
   const stateFolder = connectionFolder(node, appData);
   const primaryFile = node.path.join(stateFolder, 'connection.blitframe.dat');
   const legacyFile = node.path.join(stateFolder, 'connection.dat');
@@ -322,7 +331,7 @@ export async function createCepServices(): Promise<Services> {
     },
     onThemeChange: (fn) => cs.addEventListener('com.adobe.csxs.events.ThemeColorChanged', fn),
     helpUrl: HELP_URL,
-    agents: () => detectAgents(node),
+    agents: (fresh) => detectAgents(node, fresh),
     agentSignIn: (agent) => agent.command && openTerminal(node, agent.command, agent.login),
     agentModels: (agent) => {
       const cached = catalogs.get(agent);
@@ -337,10 +346,28 @@ export async function createCepServices(): Promise<Services> {
     runAgent: (request, onEvent) => {
       let cancelled = false;
       let inner: RunHandle | null = null;
+      let copyFolder: string | null = null;
+      let closeRelay: () => void = () => undefined;
       const controller = new AbortController();
       const workspace = workspaceOf();
       const session = connection.active;
       const cache = compositionCache();
+      const cancel = () => {
+        cancelled = true;
+        controller.abort();
+        inner?.cancel();
+      };
+      // A reload or a closed panel ends the page before the finally blocks below run: the agent would work on alone and its copy would stay.
+      const leave = () => {
+        cancel();
+        closeRelay();
+        try {
+          if (copyFolder) node.fs.rmSync(copyFolder, { recursive: true, force: true });
+        } catch {
+          // Windows keeps a file the agent still has open; the system clears its temp folder in time.
+        }
+      };
+      window.addEventListener('pagehide', leave);
       const done = (async () => {
         const relay = await startRelay(
           node,
@@ -352,18 +379,20 @@ export async function createCepServices(): Promise<Services> {
           },
           () => session.auth.rejected(),
         );
+        closeRelay = () => relay.close();
         try {
           if (cancelled) return;
           const started = Date.now();
-          const copy = request.base ? await cache.workingCopy(session.api, request.base, controller.signal).catch(() => undefined) : undefined;
+          const copy = request.base
+            ? await cache.workingCopy(session.api, request.base, controller.signal, (dir) => (copyFolder = dir)).catch(() => undefined)
+            : undefined;
           try {
             if (cancelled) return;
             if (connection.active !== session || workspaceOf() !== workspace)
               throw new Error('The workspace changed. Return to the original workspace to send this message.');
             if (request.base)
               onEvent({ kind: 'workingCopy', source: copy ? (copy.hit ? 'cache' : 'download') : 'unavailable', ms: Date.now() - started });
-            const instructions =
-              request.instructions +
+            const turn =
               (request.base
                 ? '\nThe latest version for this variation when the turn began was ' +
                   request.base.id +
@@ -374,7 +403,10 @@ export async function createCepServices(): Promise<Services> {
                   JSON.stringify(copy.file) +
                   '. Edit and upload that file directly for structural changes. Do not download it again.'
                 : '');
-            const prompt = request.agent === 'codex' && request.session ? instructions + '\n\n' + request.prompt : request.prompt;
+            const instructions = request.instructions + turn;
+            // A resumed chat goes by what it remembers over its instructions, and someone else may have made versions since its last turn.
+            const lead = request.agent === 'codex' ? instructions : turn.trim();
+            const prompt = request.session && lead ? lead + '\n\n' + request.prompt : request.prompt;
             inner = runAgent(node, { ...request, instructions, prompt, mcpUrl: relay.url }, onEvent);
             await inner.done;
           } finally {
@@ -383,16 +415,10 @@ export async function createCepServices(): Promise<Services> {
         } finally {
           relay.close();
         }
-      })().catch((err) => onEvent({ kind: 'error', message: err instanceof Error ? err.message : String(err) }));
-      return {
-        done,
-        steer: (text) => inner?.steer?.(text) ?? false,
-        cancel: () => {
-          cancelled = true;
-          controller.abort();
-          inner?.cancel();
-        },
-      };
+      })()
+        .catch((err) => onEvent({ kind: 'error', message: err instanceof Error ? err.message : String(err) }))
+        .finally(() => window.removeEventListener('pagehide', leave));
+      return { done, steer: (text) => inner?.steer?.(text) ?? false, answered: () => inner?.answered?.() ?? false, cancel };
     },
     checkUpdate: () => (release ? checkForUpdate(http, store, version) : Promise.resolve(null)),
     devEval: release ? undefined : (script: string) => new Promise<string>((resolve) => cs.evalScript(script, resolve)),

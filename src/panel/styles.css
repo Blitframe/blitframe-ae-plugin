@@ -809,6 +809,7 @@ main {
   }
   .banner[data-save-notice] p {
     flex-basis: 100%;
+    -webkit-line-clamp: 2;
   }
   .banner[data-save-notice] button {
     padding-inline: 5px;
@@ -1336,6 +1337,7 @@ main {
   background: rgba(0, 0, 0, 0.3);
   font:
     11.5px/1.6 Consolas,
+    Menlo,
     'Courier New',
     monospace;
   color: #8fe36a;
@@ -1821,14 +1823,17 @@ main {
     gap: 4px;
   }
 }
-@media (max-width: 419px) {
+@media (max-width: 439px) {
   .home-head button .ico {
     display: none;
   }
 }
-@media (max-width: 389px) {
+@media (max-width: 409px) {
   .home {
-    padding-inline: 10px;
+    padding-inline: 8px;
+  }
+  .home-head h1 {
+    font-size: 15px;
   }
   .home-head,
   .home-head .home-actions {
@@ -1849,11 +1854,14 @@ main {
 }
 @media (max-width: 299px) {
   .home {
-    padding-inline: 8px;
+    padding-inline: 6px;
   }
   .home-head,
   .home-head .home-actions {
     gap: 4px;
+  }
+  .home-head .home-actions button {
+    padding: 0 3px;
   }
   .home-search .ico {
     display: none;
@@ -3000,7 +3008,7 @@ button.ad-name:hover:not(:disabled) {
   padding: 0 4px;
   border-radius: 4px;
   background: var(--surface-2);
-  font-family: Consolas, 'Cascadia Mono', monospace;
+  font-family: Consolas, 'Cascadia Mono', Menlo, monospace;
   font-size: 11px;
 }
 .chat-msg a {
@@ -3664,6 +3672,12 @@ button.quiet:hover:not(:disabled) {
   .stack .chat-msg.chat-waiting {
     padding-block: 1px;
     font-size: 12px;
+  }
+  .stack .waiting-text {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .stack .timeline {
     min-height: 44px;

@@ -10,17 +10,34 @@ const raw =
   "There's an issue with the selected model (fable). It may not exist or you may not have access to it. Run --model to pick a different model.";
 const unavailable = 'This model is unavailable. Check your account access or update the app, then choose another model to retry.';
 
-const open = (messages: Message[], events: AgentEvent[] = []) => {
+const open = (
+  messages: Message[],
+  events: AgentEvent[] = [],
+  runAgent?: Services['runAgent'],
+  ended: ConstructorParameters<typeof Chats>[1] = () => Promise.resolve(null),
+) => {
   const services = {
     store: memoryStore({ ['chat.' + key]: { messages, sessions: { claude: 's-1' } } }),
     connection: { current: { status: 'signedIn', identity: { workspaceId: 'w-1' } } },
-    runAgent: (_request: unknown, onEvent: (e: AgentEvent) => void) => {
-      events.forEach(onEvent);
-      return { done: Promise.resolve(), cancel: () => undefined };
-    },
+    runAgent:
+      runAgent ??
+      ((_request: unknown, onEvent: (e: AgentEvent) => void) => {
+        events.forEach(onEvent);
+        return { done: Promise.resolve(), cancel: () => undefined };
+      }),
   } as unknown as Services;
-  return new Chats(services, () => Promise.resolve(null));
+  return new Chats(services, ended);
 };
+const request = {
+  command: 'claude',
+  agent: 'claude',
+  prompt: 'Hi',
+  instructions: '',
+  session: null,
+  model: 'fable',
+  effort: '',
+  folder: '',
+} as const;
 
 describe('saved chats', () => {
   it('opens without the model errors of an earlier session', () => {
@@ -54,5 +71,62 @@ describe('saved chats', () => {
       () => Promise.resolve(undefined),
     );
     expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
+  });
+
+  it('marks a reply that was stopped', async () => {
+    let end: () => void = () => undefined;
+    const chats = open([], [], () => {
+      const done = new Promise<void>((resolve) => (end = resolve));
+      return { done, cancel: () => end() };
+    });
+    const sent = chats.send(
+      key,
+      ad,
+      { command: 'claude', agent: 'claude', prompt: 'Hi', instructions: '', session: null, model: 'fable', effort: '', folder: '' },
+      () => Promise.resolve(undefined),
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    chats.stop(key);
+    await sent;
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'stopped']);
+  });
+
+  it('leaves no mark for a Stop after the agent answered, while it closes', async () => {
+    let end: () => void = () => undefined;
+    const chats = open([], [], (_request, onEvent) => {
+      onEvent({ kind: 'text', text: 'Done.' });
+      const done = new Promise<void>((resolve) => (end = resolve));
+      return { done, answered: () => true, cancel: () => end() };
+    });
+    const sent = chats.send(key, ad, { ...request }, () => Promise.resolve(undefined));
+    await new Promise((r) => setTimeout(r, 0));
+    chats.stop(key);
+    await sent;
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'agent']);
+  });
+
+  it('keeps an error last when Stop ends the run after it, so it can be tried again', async () => {
+    let end: () => void = () => undefined;
+    const chats = open([], [], (_request, onEvent) => {
+      onEvent({ kind: 'error', message: 'The connection dropped.' });
+      const done = new Promise<void>((resolve) => (end = resolve));
+      return { done, cancel: () => end() };
+    });
+    const sent = chats.send(key, ad, { ...request }, () => Promise.resolve(undefined));
+    await new Promise((r) => setTimeout(r, 0));
+    chats.stop(key);
+    await sent;
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
+  });
+
+  it('leaves no mark for a Stop while the finished reply is looked up', async () => {
+    let found: (v: null) => void = () => undefined;
+    const chats = open([], [{ kind: 'text', text: 'Done.' }], undefined, () => new Promise((r) => (found = r)));
+    const sent = chats.send(key, ad, { ...request }, () => Promise.resolve(undefined));
+    await new Promise((r) => setTimeout(r, 0));
+    chats.stop(key);
+    found(null);
+    await sent;
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'agent']);
   });
 });

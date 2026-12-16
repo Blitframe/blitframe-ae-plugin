@@ -30,8 +30,12 @@ it('uses exact packaged bytes, isolates working copies and workspaces and downlo
     await second!.close();
     expect(node.fs.existsSync(first!.file)).toBe(false);
     expect(server.requests).toHaveLength(0);
-    const other = await new CompositionCache(node, root, 'remote/workspace').workingCopy(api, base, signal);
+    let folder = '';
+    const other = await new CompositionCache(node, root, 'remote/workspace').workingCopy(api, base, signal, (dir) => {
+      folder = node.fs.existsSync(node.path.join(dir, 'data.json')) ? '' : dir;
+    });
     expect(other?.hit).toBe(false);
+    expect(folder).toBe(node.path.dirname(other!.file));
     await other!.close();
     content = '{"name":"updated remotely"}';
     base.id = 'version-2';
