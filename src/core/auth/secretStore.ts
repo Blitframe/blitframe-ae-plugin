@@ -71,14 +71,19 @@ const UNPROTECT =
   '$b=[Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String($in),$e,[Security.Cryptography.DataProtectionScope]::CurrentUser);' +
   '[Console]::OutputEncoding=[Text.Encoding]::UTF8;[Console]::Out.Write([Text.Encoding]::UTF8.GetString($b))';
 
-export function windowsSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 'path'>, file: string): SecretStore {
+function sealedFileStore(
+  node: Pick<NodeApis, 'fs' | 'path'>,
+  file: string,
+  seal: (value: string) => Promise<string>,
+  unseal: (sealed: string) => Promise<string>,
+): SecretStore {
   return {
     persistent: true,
     async read() {
       if (!node.fs.existsSync(file)) return null;
       const sealed = node.fs.readFileSync(file, 'utf8');
       try {
-        return await powershell(node, UNPROTECT, sealed);
+        return await unseal(sealed);
       } catch {
         // Sealed for another user or machine, or damaged: it can never be read here, so it goes.
         node.fs.rmSync(file, { force: true });
@@ -86,7 +91,7 @@ export function windowsSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 
       }
     },
     async write(value) {
-      const sealed = await powershell(node, PROTECT, value);
+      const sealed = await seal(value);
       node.fs.mkdirSync(node.path.dirname(file), { recursive: true });
       const temp = file + '.' + process.pid + '.tmp';
       node.fs.writeFileSync(temp, sealed, { encoding: 'utf8', mode: 0o600 });
@@ -96,6 +101,15 @@ export function windowsSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 
       node.fs.rmSync(file, { force: true });
     },
   };
+}
+
+export function windowsSecretStore(node: Pick<NodeApis, 'childProcess' | 'fs' | 'path'>, file: string): SecretStore {
+  return sealedFileStore(
+    node,
+    file,
+    (value) => powershell(node, PROTECT, value),
+    (sealed) => powershell(node, UNPROTECT, sealed),
+  );
 }
 
 // Falls back to memory when the encryption is unavailable (PowerShell blocked by policy, say), rather than writing anything in the clear.
