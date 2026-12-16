@@ -1,7 +1,7 @@
 import type { ImportPayload, ImportResult } from '../../shared/bridge';
 import { dispatch } from '../events';
 import type { AeLayer, ImportLogger, Lottie } from './types';
-import { applyEffects, applyLayerStyles } from './effects';
+import { addLayerStyles, applyEffects, setLayerStyles, type PendingLayerStyles } from './effects';
 import { checkGradient } from './gradientProfile';
 import { importShapeLayerViaGradientProject, type GradientSeed } from './gradientProject';
 import { shapesContainGradient } from './gradients';
@@ -15,6 +15,7 @@ import { hexToRgb, keyIndexAtTime, mapBlendMode, orderLayersByInd, validFrameRat
 // CEP_GOTCHAS.md.
 
 var nativeGradientSeed: GradientSeed | null = null;
+var pendingStyles: PendingLayerStyles[] = [];
 
 function loadNativeGradientSeed(seedPath: string): GradientSeed {
   if (nativeGradientSeed) {
@@ -180,6 +181,7 @@ export function importLottie(payload: ImportPayload): ImportResult {
   var result: ImportResult = { ok: false, cancelled: false, compId: null, compName: null, folderId: null, layers: 0 };
 
   nativeGradientSeed = null;
+  pendingStyles = [];
   resetFontResolver(payload && payload.data && payload.data.fonts ? payload.data.fonts.list : null);
 
   var rootFolder: FolderItem | null = null;
@@ -300,6 +302,16 @@ export function importLottie(payload: ImportPayload): ImportResult {
 
     // 4. Fill it.
     processLayers(mainComp, data.layers, assetMap, frameRate, logger, payload.seedPath);
+
+    if (pendingStyles.length) {
+      app.endUndoGroup();
+      try {
+        addLayerStyles(pendingStyles, logger);
+      } finally {
+        app.beginUndoGroup('Import Blitframe project');
+      }
+      setLayerStyles(pendingStyles, logger);
+    }
 
     mainComp.openInViewer();
 
@@ -666,6 +678,6 @@ function applyLayerProperties(
   }
 
   if (layerData.sy && layerData.sy.length > 0) {
-    applyLayerStyles(aeLayer, layerData.sy, frameRate, logger);
+    pendingStyles.push({ aeLayer: aeLayer, styles: layerData.sy, frameRate: frameRate });
   }
 }

@@ -182,14 +182,14 @@ export function useImports(): Imports {
     const controller = new AbortController();
     setWork({ fraction: null, cancel: () => controller.abort() });
     log('Downloading ' + picked.project.name + ', version ' + picked.version.number + '…');
+    const name = picked.project.name + ' V' + picked.version.number;
     try {
-      const target = files.importFolder(await projectFolder(), picked.project.name);
+      const target = files.importFolder(await projectFolder(), name);
       const folder = await services.blitframe.fetch(picked.version.id, target, {
         signal: controller.signal,
         onProgress: (p) => setWork((w) => w && { ...w, fraction: p.fraction }),
       });
       const prepared = await checkFolder(services, folder, folder);
-      const name = picked.version.name || picked.project.name + ' v' + picked.version.number;
       (prepared.check.data as { nm?: string }).nm = name;
       prepared.check.name = name;
       history.remember(prepared.check.name, folder);

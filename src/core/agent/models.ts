@@ -9,6 +9,11 @@ export interface AgentModel {
   efforts: string[];
 }
 
+export interface ModelDiscovery {
+  models: AgentModel[];
+  outdated: boolean;
+}
+
 type ClaudeEntry = {
   value: string;
   resolvedModel?: string;
@@ -37,6 +42,11 @@ function latest(models: AgentModel[]) {
   return [...families.values()];
 }
 
+function offered(family: string, major: number, minor: number): boolean {
+  if (family === 'fable') return true;
+  return family === 'opus' && (major > 5 || (major === 5 && minor >= 5));
+}
+
 export function claudeCatalog(entries: ClaudeEntry[]): AgentModel[] {
   return latest(
     entries.flatMap((m) => {
@@ -44,11 +54,17 @@ export function claudeCatalog(entries: ClaudeEntry[]): AgentModel[] {
       const id = m.resolvedModel || m.value;
       const match = /^claude-([a-z][a-z0-9-]*?)-(\d+)(?:-(\d{1,3}))?(?:-\d{8})?$/i.exec(id);
       if (!match) return [];
-      const family = match[1];
+      const family = match[1].toLowerCase();
+      if (!offered(family, Number(match[2]), Number(match[3] ?? 0))) return [];
       const name = family[0].toUpperCase() + family.slice(1) + ' ' + match[2] + (match[3] ? '.' + match[3] : '');
       return [{ id, family, name, note: m.description ?? '', efforts: m.supportedEffortLevels ?? [] }];
     }),
   );
+}
+
+export function claudeDiscovery(entries: ClaudeEntry[]): ModelDiscovery {
+  const models = claudeCatalog(entries);
+  return { models, outdated: entries.length > 0 && !models.length };
 }
 
 export function codexCatalog(entries: CodexEntry[]): AgentModel[] {
@@ -66,8 +82,9 @@ export function codexCatalog(entries: CodexEntry[]): AgentModel[] {
 }
 
 type Runtime = Pick<NodeApis, 'childProcess' | 'os' | 'path'>;
-export async function discoverModels(node: Runtime, agent: AgentInfo): Promise<AgentModel[]> {
-  if (!agent.command || !agent.signedIn || agent.id === 'gemini') return [];
+export async function discoverModels(node: Runtime, agent: AgentInfo): Promise<ModelDiscovery> {
+  const none: ModelDiscovery = { models: [], outdated: false };
+  if (!agent.command || !agent.signedIn || agent.id === 'gemini') return none;
   const claude = agent.id === 'claude';
   // Ask the installed CLI for its initialization metadata. No user message, project hooks or inference.
   const args = claude
@@ -87,31 +104,31 @@ export async function discoverModels(node: Runtime, agent: AgentInfo): Promise<A
       ]
     : ['debug', 'models'];
   const command = agent.command;
-  return new Promise<AgentModel[]>((resolve) => {
+  return new Promise<ModelDiscovery>((resolve) => {
     const child = node.childProcess.execFile(
       command,
       args,
       { timeout: 20000, windowsHide: true, maxBuffer: 32 * 1024 * 1024, env: agentEnv(node) },
       (err, stdout) => {
-        if (err) return resolve([]);
+        if (err) return resolve(none);
         try {
           if (!claude) {
             const data = JSON.parse(String(stdout));
-            return resolve(codexCatalog(data.models ?? data));
+            return resolve({ models: codexCatalog(data.models ?? data), outdated: false });
           }
           for (const line of String(stdout).split('\n')) {
             if (!line.startsWith('{')) continue;
             const msg = JSON.parse(line);
             if (msg.type === 'control_response' && msg.response?.request_id === 'models')
-              return resolve(claudeCatalog(msg.response.response?.models ?? []));
+              return resolve(claudeDiscovery(msg.response.response?.models ?? []));
           }
         } catch {
           /* An incompatible client must never run using its default. */
         }
-        resolve([]);
+        resolve(none);
       },
     );
     child.stdin?.on('error', () => undefined);
     child.stdin?.end(claude ? JSON.stringify({ type: 'control_request', request_id: 'models', request: { subtype: 'initialize' } }) + '\n' : '');
-  }).catch(() => []);
+  }).catch(() => none);
 }

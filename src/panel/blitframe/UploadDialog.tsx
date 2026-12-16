@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BlitframeLink } from '../../core/history';
 import type { CompositionInfo } from '../../shared/bridge';
 import type { Link } from '../export/useExports';
 import { Icon } from '../components/Icon';
-import { Pager, useLocalPage } from '../components/Paging';
 import type { AdRef } from './chats';
 
 // From the gallery, each send starts a new composition. Only an open composition offers version destinations.
@@ -30,18 +29,14 @@ export function UploadDialog({
   const [compId, setCompId] = useState<number | null>(() =>
     readState === 'ready' ? ((comps.find((c) => c.id === activeId) ?? comps.find((c) => !c.nested) ?? comps[0])?.id ?? null) : null,
   );
-  const [allComps, setAllComps] = useState(false);
-  const nested = comps.filter((c) => c.nested && c.id !== compId).length;
   const [filter, setFilter] = useState('');
   const text = filter.trim().toLowerCase();
   const matchesFilter = (c: CompositionInfo) => c.name.toLowerCase().includes(text) || c.folder.toLowerCase().includes(text);
-  const shown = text ? comps.filter(matchesFilter) : allComps ? comps : comps.filter((c) => !c.nested || c.id === compId);
-  const local = useLocalPage(
-    shown,
-    text + '/' + allComps,
-    50,
-    shown.findIndex((c) => c.id === compId),
-  );
+  const shown = text ? comps.filter(matchesFilter) : comps;
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector('[aria-checked="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [text]);
   const comp = comps.find((c) => c.id === compId) ?? null;
   const [customName, setName] = useState<string | null>(null);
   const name = customName ?? comp?.name ?? '';
@@ -64,7 +59,7 @@ export function UploadDialog({
     cleanName.length <= 200 &&
     !/\p{Cc}/u.test(name) &&
     (picked || target === 'new') &&
-    local.items.includes(comp);
+    shown.includes(comp);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -101,7 +96,7 @@ export function UploadDialog({
           if (
             e.key !== 'Enter' ||
             e.nativeEvent.isComposing ||
-            (e.target as HTMLElement).closest('.dialog-head, .dialog-foot, select, input[type=search], .pager, .upload-nested')
+            (e.target as HTMLElement).closest('.dialog-head, .dialog-foot, select, input[type=search]')
           )
             return;
           e.preventDefault();
@@ -135,9 +130,9 @@ export function UploadDialog({
         ) : (
           <>
             <input type="search" placeholder="Search" aria-label="Search compositions" value={filter} onChange={(e) => setFilter(e.target.value)} />
-            <div className="upload-comps" key={text + '/' + local.controls.index} role="radiogroup" aria-label="Composition">
+            <div className="upload-comps" key={text} ref={list} role="radiogroup" aria-label="Composition">
               {text && !shown.length && <p className="muted">No matching compositions</p>}
-              {local.items.map((c) => {
+              {shown.map((c) => {
                 const l = openAd && linkOf(c);
                 return (
                   <button
@@ -159,13 +154,7 @@ export function UploadDialog({
                   </button>
                 );
               })}
-              {!text && nested > 0 && (
-                <button className="link upload-nested" onClick={() => setAllComps(!allComps)} data-upload-nested>
-                  {allComps ? 'Hide nested compositions' : 'Show nested compositions (' + nested + ')'}
-                </button>
-              )}
             </div>
-            <Pager controls={local.controls} label="local compositions" />
             {openAd && (
               <label className="upload-field">
                 Send to

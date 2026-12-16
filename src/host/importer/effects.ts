@@ -149,57 +149,68 @@ const LAYER_STYLE_DEFS: { [key: number]: LayerStyleDef } = {
   },
 };
 
-export function applyLayerStyles(aeLayer: AeLayer, layerStyles: Lottie[], frameRate: number, logger: ImportLogger | null): void {
-  if (!aeLayer.property('ADBE Layer Styles')) {
-    if (logger) {
-      logger.log('  [Warn] Layer Styles unavailable on ' + aeLayer.name);
+export interface PendingLayerStyles {
+  aeLayer: AeLayer;
+  styles: Lottie[];
+  frameRate: number;
+}
+
+export function addLayerStyles(pending: PendingLayerStyles[], logger: ImportLogger): void {
+  for (var p = 0; p < pending.length; p++) {
+    var aeLayer = pending[p].aeLayer;
+    var comp = aeLayer.containingComp;
+    logger.context = { comp: comp.name, layer: aeLayer.name };
+    if (!aeLayer.property('ADBE Layer Styles')) continue;
+    if (app.project.activeItem !== comp) {
+      comp.openInViewer();
     }
+    var selected = comp.selectedLayers;
+    for (var i = 0; i < selected.length; i++) {
+      selected[i].selected = false;
+    }
+    aeLayer.selected = true;
+    for (var s = 0; s < pending[p].styles.length; s++) {
+      var def = LAYER_STYLE_DEFS[pending[p].styles[s].ty];
+      if (!def) continue;
+      try {
+        app.executeCommand(def.cmd);
+      } catch (e) {
+        logger.log('    [Warn] Could not add layer style ' + def.group + ': ' + e.toString());
+      }
+    }
+    aeLayer.selected = false;
+  }
+}
+
+export function setLayerStyles(pending: PendingLayerStyles[], logger: ImportLogger): void {
+  for (var p = 0; p < pending.length; p++) {
+    logger.context = { comp: pending[p].aeLayer.containingComp.name, layer: pending[p].aeLayer.name };
+    setStylesOf(pending[p].aeLayer, pending[p].styles, pending[p].frameRate, logger);
+  }
+}
+
+function setStylesOf(aeLayer: AeLayer, layerStyles: Lottie[], frameRate: number, logger: ImportLogger): void {
+  if (!aeLayer.property('ADBE Layer Styles')) {
+    logger.log('  [Warn] Layer Styles unavailable on ' + aeLayer.name);
     return;
   }
-  if (logger) {
-    logger.log('  [Layer Styles] ' + layerStyles.length + ' style(s) on ' + aeLayer.name);
-  }
-
-  var comp = aeLayer.containingComp;
-  if (app.project.activeItem !== comp) {
-    comp.openInViewer();
-  }
-  var selected = comp.selectedLayers;
-  for (var i = 0; i < selected.length; i++) {
-    selected[i].selected = false;
-  }
-  aeLayer.selected = true;
+  logger.log('  [Layer Styles] ' + layerStyles.length + ' style(s) on ' + aeLayer.name);
 
   for (var s = 0; s < layerStyles.length; s++) {
     var styleData = layerStyles[s];
     var def = LAYER_STYLE_DEFS[styleData.ty];
     var styleName = styleData.nm || 'ty=' + styleData.ty;
     if (!def) {
-      if (logger) {
-        logger.log('    [Warn] Unsupported layer style ' + styleName);
-      }
-      continue;
-    }
-
-    try {
-      app.executeCommand(def.cmd);
-    } catch (e) {
-      if (logger) {
-        logger.log('    [Warn] Could not add layer style ' + styleName + ': ' + e.toString());
-      }
+      logger.log('    [Warn] Unsupported layer style ' + styleName);
       continue;
     }
 
     var group = aeLayer.property('ADBE Layer Styles').property(def.group + '/enabled');
     if (!group || !group.enabled) {
-      if (logger) {
-        logger.log('    [Warn] Layer style ' + styleName + ' did not activate');
-      }
+      logger.log('    [Warn] Layer style ' + styleName + ' did not activate');
       continue;
     }
-    if (logger) {
-      logger.log('    [Style] ' + styleName + ' (' + def.group + ')');
-    }
+    logger.log('    [Style] ' + styleName + ' (' + def.group + ')');
 
     for (var key in def.props) {
       if (!def.props.hasOwnProperty(key) || styleData[key] === undefined) {
@@ -207,26 +218,20 @@ export function applyLayerStyles(aeLayer: AeLayer, layerStyles: Lottie[], frameR
       }
       var aeProp = group.property(def.group + '/' + def.props[key]);
       if (!aeProp) {
-        if (logger) {
-          logger.log('      [Warn] ' + def.group + '/' + def.props[key] + ' not found');
-        }
+        logger.log('      [Warn] ' + def.group + '/' + def.props[key] + ' not found');
         continue;
       }
       try {
         applyProperty(aeProp, styleData[key], frameRate, logger);
       } catch (e2) {
-        if (logger) {
-          logger.log('      [Warn] ' + def.group + '/' + def.props[key] + ' failed: ' + e2.toString());
-        }
+        logger.log('      [Warn] ' + def.group + '/' + def.props[key] + ' failed: ' + e2.toString());
       }
     }
 
-    if (styleData.ty === 8 && styleData.gf && logger) {
+    if (styleData.ty === 8 && styleData.gf) {
       logger.log('      [Warn] Gradient Overlay colors cannot be set by script, left at default');
     }
   }
-
-  aeLayer.selected = false;
 }
 
 // Parameters: ty 0 slider, 1 angle, 2 colour, 3 point, 4 checkbox, 5 group, 6 no value, 7 dropdown, 9 2D point, 10 3D point; v is the

@@ -3,7 +3,7 @@ import { ResultPreview } from './Previews';
 import { variationLabel } from './VariationList';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentId, AgentInfo } from '../../core/agent/detect';
-import type { AgentModel } from '../../core/agent/models';
+import type { ModelDiscovery } from '../../core/agent/models';
 import type { Version } from '../../core/blitframe/types';
 import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
@@ -149,7 +149,7 @@ export function ChatView({
   const lastAttachments = useRef<Attached[]>([]);
   const [choice, setChoiceState] = useState<Choice>(() => store.get<Choice>('agent.choice', { agent: null, picks: {} }));
   const agent = ready.find((a) => a.id === choice.agent) ?? ready[0] ?? null;
-  const [catalog, setCatalog] = useState<{ agent: AgentInfo; items: AgentModel[] }>();
+  const [catalog, setCatalog] = useState<ModelDiscovery & { agent: AgentInfo }>();
   const [reload, setReload] = useState(0);
   const entries = chats.list(adKey);
   const composer = chats.draft(adKey);
@@ -181,9 +181,9 @@ export function ChatView({
     let gone = false;
     services
       .agentModels(agent)
-      .catch(() => [])
-      .then((items) => {
-        if (!gone) setCatalog({ agent, items });
+      .catch(() => ({ models: [], outdated: false }))
+      .then((found) => {
+        if (!gone) setCatalog({ agent, ...found });
       });
     return () => {
       gone = true;
@@ -238,12 +238,13 @@ export function ChatView({
   }, [running, chats, key]);
 
   const loaded = !!agent && catalog?.agent.id === agent.id && catalog.agent.command === agent.command && catalog.agent.version === agent.version;
-  const agentModels = loaded ? catalog.items : [];
+  const agentModels = loaded ? catalog.models : [];
+  const outdated = loaded && catalog.outdated;
   const pick = agent && (!choice.agent || choice.agent === agent.id) ? choice.picks[agent.id] : undefined;
   const model = agentModels.find((m) => m.family === pick?.model || m.id === pick?.model);
   const efforts = model?.efforts ?? [];
   const effort = pick && efforts.includes(pick.effort) ? pick.effort : '';
-  const label = model ? agent?.name + ' · ' + model.name : loaded ? 'Choose model' : 'Loading models…';
+  const label = model ? agent?.name + ' · ' + model.name : outdated ? 'Update ' + agent.name : loaded ? 'Choose model' : 'Loading models…';
   const canSend = !!model && !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
   const latest = useRef({ variation: ad.variation, text: '' });
   useEffect(() => {
@@ -721,7 +722,9 @@ export function ChatView({
                     ) : (
                       !agentModels.length && (
                         <div role="alert">
-                          Couldn't load models. Check your sign-in or update {agent.name}.{' '}
+                          {outdated
+                            ? `Claude Code ${agent.version ?? ''} doesn't offer Opus 5.5 or Fable. Run “claude update” in a terminal, or update the Claude app, then`
+                            : `Couldn't load models. Check your sign-in or update ${agent.name}.`}{' '}
                           <button
                             className="link"
                             onClick={() => {

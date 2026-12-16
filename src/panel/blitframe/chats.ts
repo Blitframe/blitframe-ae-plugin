@@ -2,7 +2,7 @@ import { TurnResults, mergeBatch, type Results } from './turnResults';
 import type { VariationBatch, Version } from '../../core/blitframe/types';
 import { useSyncExternalStore } from 'react';
 import type { AgentId } from '../../core/agent/detect';
-import type { AgentEvent, RunHandle } from '../../core/agent/run';
+import { isModelError, type AgentEvent, type RunHandle } from '../../core/agent/run';
 import type { Services } from '../services';
 
 export interface AdRef {
@@ -89,6 +89,9 @@ export type TurnRequest = Parameters<Services['runAgent']>[0];
 const EMPTY: Chat = { messages: [], sessions: {} };
 // Chats are kept in the panel's storage, which also holds the links between compositions and ads; a tool's full answer is not kept.
 const MAX_DETAIL = 2000;
+
+const isOldModelError = (m: Message) =>
+  (m.role === 'error' && isModelError(m.text)) || (m.role === 'agent' && /^There.s an issue with the selected model \(/.test(m.text));
 
 export const adKeyOf = (workspaceId: string, ad: { projectId: string; variation: string }) => workspaceId + '/' + ad.projectId + '/' + ad.variation;
 
@@ -195,7 +198,8 @@ export class Chats {
   get(key: string): Chat {
     const known = this.cache.get(key);
     if (known) return known;
-    const chat = this.services.store.get<Chat | null>('chat.' + key, null) ?? EMPTY;
+    const saved = this.services.store.get<Chat | null>('chat.' + key, null);
+    const chat = saved ? { ...saved, messages: saved.messages.filter((m) => !isOldModelError(m)) } : EMPTY;
     this.cache.set(key, chat);
     return chat;
   }
