@@ -41,6 +41,15 @@ export interface CreatedProject {
   import?: ZipImport;
 }
 
+export interface EditRequest {
+  variation: string;
+  message: string;
+  files: ({ path: string; content: string } | { path: string; uploadId: string })[];
+  expectedHeadVersionId?: string | null;
+  restoreFromVersionId?: string | null;
+  name?: string | null;
+}
+
 export interface ImportedPackage {
   version?: Version;
   import?: ZipImport;
@@ -144,11 +153,20 @@ export class BlitframeApi {
     return this.json('GET', '/versions/' + versionId, undefined, { signal });
   }
 
-  async compositionUrl(versionId: string, signal?: AbortSignal): Promise<string> {
-    const response = await this.send('GET', '/versions/' + versionId + '/files/data.json', undefined, { signal });
+  compositionUrl(versionId: string, signal?: AbortSignal): Promise<string> {
+    return this.fileUrl(versionId, 'data.json', signal);
+  }
+
+  async fileUrl(versionId: string, path: string, signal?: AbortSignal): Promise<string> {
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+    const response = await this.send('GET', '/versions/' + versionId + '/files/' + encoded, undefined, { signal });
     const url = header(response, 'location');
-    if (!url || response.status < 300 || response.status >= 400) throw new Error('Composition download unavailable.');
+    if (!url || response.status < 300 || response.status >= 400) throw new Error('Download unavailable for ' + path + '.');
     return url;
+  }
+
+  editProject(projectId: string, request: EditRequest, idempotencyKey: string, signal?: AbortSignal): Promise<Version> {
+    return this.json('POST', '/projects/' + projectId + '/versions', request, { idempotencyKey, signal, timeoutMs: 120_000 });
   }
 
   async importPackage(
@@ -169,8 +187,8 @@ export class BlitframeApi {
     return this.json('GET', '/projects/' + projectId + '/package/' + importId, undefined, { wait: waitSeconds, signal });
   }
 
-  createUpload(fileName: string, sizeBytes: number, signal?: AbortSignal): Promise<Upload> {
-    return this.json('POST', '/uploads', { fileName, sizeBytes }, { signal });
+  createUpload(fileName: string, sizeBytes: number, signal?: AbortSignal, sha256?: string): Promise<Upload> {
+    return this.json('POST', '/uploads', sha256 ? { fileName, sizeBytes, sha256 } : { fileName, sizeBytes }, { signal });
   }
 
   uploadPartUrls(uploadId: string, partNumbers: number[], signal?: AbortSignal): Promise<Multipart> {

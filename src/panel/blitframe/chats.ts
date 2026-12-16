@@ -1,4 +1,4 @@
-import { TurnResults, mergeBatch, type Results } from './turnResults';
+import { TurnResults, draftsIn, mergeBatch, originsIn, type FindVersion, type Results } from './turnResults';
 import type { VariationBatch, Version } from '../../core/blitframe/types';
 import { useSyncExternalStore } from 'react';
 import type { AgentId } from '../../core/agent/detect';
@@ -16,6 +16,14 @@ export interface MadeVersion {
   id: string;
   number: number;
   message: string;
+  from?: string;
+}
+
+export interface TurnBase {
+  version: Version;
+  latest: boolean;
+  newest: number;
+  variations?: string[];
 }
 
 export interface Step {
@@ -104,17 +112,20 @@ export class Chats {
   private cache = new Map<string, Chat>();
   private drafts = new Map<string, Draft>();
   private gone = new Set<string>();
-  private runs = new Map<string, { handle: RunHandle; ad: AdRef; request: TurnRequest; launching: boolean; resumed: boolean; stopping: boolean }>();
+  private runs = new Map<
+    string,
+    { handle: RunHandle; ad: AdRef; request: TurnRequest; before: number; launching: boolean; resumed: boolean; stopping: boolean }
+  >();
+  private carried = new Map<string, ReturnType<TurnResults['earlier']> & { before: number }>();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
-  private queues = new Map<string, { item: Queued; ad: AdRef; before: () => Promise<Version | undefined>; instructions: () => string }[]>();
+  private queues = new Map<string, { item: Queued; ad: AdRef; before: () => Promise<TurnBase | undefined>; instructions: () => string }[]>();
   private listeners = new Set<() => void>();
   private version = 0;
   private queuedCount = 0;
 
   constructor(
     private readonly services: Services,
-    // Called when a turn ends with the versions it made, or null to read the ad's newest one.
-    private readonly ended: (ad: AdRef, made: MadeVersion[] | null, before: number) => Promise<MadeVersion | null>,
+    private readonly ended: (ad: AdRef, made: Results, unsure: string[], before: number) => Promise<Results>,
   ) {}
 
   subscribe = (fn: () => void) => {
@@ -169,7 +180,11 @@ export class Chats {
   }
 
   // Keep these separate from a running agent's queue. Finishing a previous turn must never send them to the old version.
-  finishUpload(source: string, temporary: boolean, destination?: { ad: AdRef; key: string; instructions: string }) {
+  finishUpload(
+    source: string,
+    temporary: boolean,
+    destination?: { ad: AdRef; key: string; instructions: () => string; before: () => Promise<TurnBase | undefined> },
+  ) {
     const draft = this.drafts.get(source);
     if (temporary) {
       this.drafts.delete(source);
@@ -185,13 +200,12 @@ export class Chats {
       }
       return;
     }
-    const { ad, key: adKey, instructions } = destination;
+    const { ad, key: adKey, instructions, before } = destination;
     this.drafts.set(adKey, draft);
     if (!waiting.length) return;
     const key = adKey + '/' + waiting[0].chatId;
-    const before = () => this.services.blitframe.listVersions(ad.projectId, ad.variation, undefined, { limit: 1 }).then((p) => p.items[0]);
     this.services.store.set('chat.last.' + adKey, waiting[0].chatId);
-    for (const { shown, request } of waiting) this.enqueue(key, ad, { shown, request }, before, () => instructions);
+    for (const { shown, request } of waiting) this.enqueue(key, ad, { shown, request }, before, instructions);
     this.sendNext(key);
   }
 
@@ -226,6 +240,25 @@ export class Chats {
     return ads;
   }
 
+  target(key: string): AdRef | undefined {
+    return this.runs.get(key)?.ad;
+  }
+
+  hidden(adKey: string, all: { id: string; number: number }[], find: FindVersion): string[] {
+    const messages = this.list(adKey).flatMap((e) => this.get(adKey + '/' + e.id).messages);
+    const hidden = draftsIn(messages, find);
+    const since = Math.min(...[...this.runs].filter(([key]) => key.startsWith(adKey + '/')).map(([, run]) => run.before));
+    if (isFinite(since)) {
+      const sent = new Set(messages.flatMap((m) => (m.role === 'version' ? [m.version.id] : [])));
+      hidden.push(...all.filter((v) => v.number > since && !sent.has(v.id)).map((v) => v.id));
+    }
+    return hidden;
+  }
+
+  origins(adKey: string): [string, string][] {
+    return originsIn(this.list(adKey).flatMap((e) => this.get(adKey + '/' + e.id).messages));
+  }
+
   cutOff(key: string): boolean {
     return !!this.get(key).running && !this.runs.has(key);
   }
@@ -236,7 +269,7 @@ export class Chats {
     this.emit();
   }
 
-  private enqueue(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<Version | undefined>, instructions: () => string) {
+  private enqueue(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<TurnBase | undefined>, instructions: () => string) {
     const item = { ...message, id: String(++this.queuedCount) };
     this.queues.set(key, [...(this.queues.get(key) ?? []), { item, ad, before, instructions }]);
     this.emit();
@@ -245,7 +278,7 @@ export class Chats {
   // A follow-up edits the active request. While preparing the working copy we can still
   // amend the first prompt directly. After launch, Claude accepts live input. Codex
   // resumes only after cancellation and reconciliation of any completed save.
-  correct(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<Version | undefined>, instructions: () => string) {
+  correct(key: string, ad: AdRef, message: Omit<Queued, 'id'>, before: () => Promise<TurnBase | undefined>, instructions: () => string) {
     const run = this.runs.get(key);
     if (!run) return;
     const same = run.ad.variation === ad.variation && run.request.agent === message.request.agent && run.request.model === message.request.model;
@@ -289,7 +322,7 @@ export class Chats {
     key: string,
     ad: AdRef,
     request: TurnRequest,
-    before: () => Promise<Version | undefined>,
+    before: () => Promise<TurnBase | undefined>,
     shown: Shown = { text: request.prompt, files: [] },
   ) {
     if (this.runs.has(key) || this.isGone(key)) return;
@@ -307,20 +340,35 @@ export class Chats {
     const turn: TurnInfo = { agent: request.agent, model: request.model, variation: ad.variation, at: Date.now() };
     update((c) => ({ ...c, running: true, startedAt: turn.at, messages: [...c.messages, { role: 'user', ...shown, turn }] }));
     const pending: AbortController = new AbortController();
+    const earlier = this.carried.get(key);
+    this.carried.delete(key);
     const active = {
       handle: { done: Promise.resolve(), cancel: () => pending.abort() } as RunHandle,
       ad,
       request,
+      before: earlier?.before ?? Infinity,
       launching: false,
       resumed: false,
       stopping: false,
     };
     this.runs.set(key, active);
     this.emit();
+    request.target = { projectId: ad.projectId, variation: ad.variation };
     const base = await before().catch(() => undefined);
-    if (base) request.base = { projectId: ad.projectId, id: base.id };
-    const start = base?.number ?? 0;
+    if (base) {
+      const owner = (base.version as { variation?: unknown }).variation;
+      request.base = {
+        projectId: ad.projectId,
+        id: base.version.id,
+        latest: base.latest,
+        variation: typeof owner === 'string' ? owner : ad.variation,
+        variations: base.variations,
+      };
+    }
+    const start = earlier?.before ?? base?.newest ?? 0;
+    if (earlier || base) active.before = start;
     turn.before = start;
+    const results = new TurnResults(ad, start, earlier);
     const current = this.services.connection.current;
     if (current.status !== 'signedIn' || !adKey.startsWith(current.identity.workspaceId + '/')) {
       this.queues.delete(key);
@@ -328,10 +376,9 @@ export class Chats {
         ...c,
         messages: [...c.messages, { role: 'error', text: 'The workspace changed. Return to the original workspace to send this message.' }],
       }));
-      return this.finish(key, ad, [], start);
+      return this.finish(key, ad, results, start);
     }
-    if (pending.signal.aborted) return this.finish(key, ad, null, start);
-    const results = new TurnResults(ad);
+    if (pending.signal.aborted) return this.settle(key, ad, results, start, active.stopping, before);
     let expired = false;
     let failed = false;
     let resumed = false;
@@ -380,6 +427,7 @@ export class Chats {
           }));
         }
         if (e.ok) results.done(e.id, e.text);
+        else results.failed(e.id);
         // Codex numbers its items afresh in every turn, so only this turn's newest step with the id is the one that finished.
         update((c) => {
           let at = c.messages.length - 1;
@@ -411,22 +459,26 @@ export class Chats {
       delete sessions[request.agent];
       this.set(key, { ...c, sessions });
     }
-    // An edit whose answer could not be read still made a version; the ad's newest one stands for it.
-    await this.finish(key, ad, results.missing || (active.stopping && !results.versions.length) ? null : results.versions, start, results.group());
+    await this.settle(key, ad, results, start, active.stopping, before);
   }
 
-  private async finish(key: string, ad: AdRef, made: MadeVersion[] | null, before: number, group?: Results) {
-    const shown = await this.ended(ad, made, before).catch(() => null);
+  private async settle(key: string, ad: AdRef, results: TurnResults, before: number, stopping: boolean, base: () => Promise<TurnBase | undefined>) {
+    const next = this.queues.get(key)?.[0];
+    if (!stopping || next?.ad.variation !== ad.variation) return this.finish(key, ad, results, before);
+    const earlier = results.earlier();
+    if (!earlier.versions.length && !earlier.unread.length) next.before = base;
+    this.carried.set(key, { ...earlier, before });
+    this.runs.delete(key);
+    this.set(key, { ...this.get(key), running: false });
+    this.sendNext(key);
+  }
+
+  private async finish(key: string, ad: AdRef, results: TurnResults, before: number) {
+    const made = results.group();
+    const group = await this.ended(ad, made, results.unsure, before).catch(() => made);
     const messages = this.get(key).messages.slice();
-    if (group && (group.variations.length || group.pending.length || group.failed || group.versions.length > 1)) {
-      if (
-        shown &&
-        !group.versions.some((v) => v.id === shown.id) &&
-        !group.variations.some((v) => v.headVersionId === shown.id && v.name === shown.variation)
-      )
-        group.versions.push({ variation: ad.variation, ...shown });
-      messages.push(group);
-    } else if (shown) messages.push({ role: 'version', version: { variation: ad.variation, ...shown } });
+    if (group.variations.length || group.pending.length || group.failed || group.versions.length > 1) messages.push(group);
+    else if (group.versions.length) messages.push({ role: 'version', version: group.versions[0] });
     this.runs.delete(key);
     this.set(key, { ...this.get(key), messages, running: false });
     this.sendNext(key);
@@ -449,7 +501,16 @@ export class Chats {
       ...chat,
       messages: [
         ...chat.messages,
-        { role: 'version', version: { id: version.id, number: version.number, message: version.message, variation: ad.variation } },
+        {
+          role: 'version',
+          version: {
+            id: version.id,
+            number: version.number,
+            message: version.message,
+            variation: ad.variation,
+            ...(version.from ? { from: version.from } : {}),
+          },
+        },
       ],
     });
   }

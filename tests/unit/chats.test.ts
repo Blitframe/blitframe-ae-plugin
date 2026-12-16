@@ -19,7 +19,7 @@ const open = (messages: Message[], events: AgentEvent[] = []) => {
       return { done: Promise.resolve(), cancel: () => undefined };
     },
   } as unknown as Services;
-  return new Chats(services, () => Promise.resolve(null));
+  return new Chats(services, (_ad, made) => Promise.resolve(made));
 };
 
 describe('saved chats', () => {

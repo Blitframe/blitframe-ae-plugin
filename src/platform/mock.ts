@@ -114,7 +114,7 @@ function version(id: string, projectId: string, number: number, ageDays: number)
   return {
     id,
     projectId,
-    parentVersionId: null,
+    parentVersionId: number > 1 && number !== 11 ? 'v-' + (number - 1) : null,
     number,
     message:
       (
@@ -349,7 +349,10 @@ export function createMockServices(params: URLSearchParams): Services {
     if (many) {
       const latest = uploaded.get(projectId);
       if (latest?.number === 1) return [latest];
-      const previous = Array.from({ length: 30 }, (_, i) => version('v-' + (30 - i), projectId, 30 - i, i * 2));
+      const previous = Array.from({ length: 30 }, (_, i) => ({
+        ...version('v-' + (30 - i), projectId, 30 - i, i * 2),
+        parentVersionId: i < 29 ? 'v-' + (29 - i) : null,
+      }));
       return latest ? [latest, ...previous] : previous;
     }
     const made = agentMade.has(projectId) ? [uploaded.get(projectId) ?? version('v-14', projectId, 14, 0)] : [];
@@ -471,6 +474,7 @@ export function createMockServices(params: URLSearchParams): Services {
           { full: '', rel: 'images/img_1.png', size: 920000 },
         ],
         fonts: [],
+        sources: {},
         reportPath: null,
       };
     },
@@ -683,6 +687,7 @@ export function createMockServices(params: URLSearchParams): Services {
           id: 'v-r' + versionId,
           number: branches.size ? ++nextVersion : list[0].number + 1,
           message,
+          parentVersionId: list[0].id,
           createdAt: new Date().toISOString(),
         };
         if (_variation !== 'main') branches.set(_variation, [restored, ...list]);
@@ -725,7 +730,13 @@ export function createMockServices(params: URLSearchParams): Services {
         const base = historyOf(projectId, _variation);
         const history =
           large && base.length
-            ? Array.from({ length: 120 }, (_, i) => ({ ...base[0], id: 'v-' + (120 - i), number: 120 - i, name: 'Revision ' + (120 - i) }))
+            ? Array.from({ length: 120 }, (_, i) => ({
+                ...base[0],
+                id: 'v-' + (120 - i),
+                number: 120 - i,
+                parentVersionId: i < 119 ? 'v-' + (119 - i) : null,
+                name: 'Revision ' + (120 - i),
+              }))
             : base;
         const all = history;
         return slicePage(
@@ -843,10 +854,10 @@ export function createMockServices(params: URLSearchParams): Services {
           });
         await sleep(500);
         const branch = target.kind === 'existing' && target.variation !== 'main' ? branches.get(target.variation) : null;
-        if (!branch) agentMade.add(projectId);
         const number = target.kind === 'new' ? 1 : many ? 31 : branches.size ? ++nextVersion : 14;
         const latest = {
           ...version('v-' + number, projectId, number, 0),
+          parentVersionId: target.kind === 'new' ? null : (historyOf(projectId, target.variation)[0]?.id ?? null),
           name: options.versionName ?? null,
           warnings: options.replacements?.size
             ? Array.from(options.replacements, ([name, slug]) => {
@@ -860,7 +871,10 @@ export function createMockServices(params: URLSearchParams): Services {
               : ['Font "Recoleta-Black" is unavailable. Blitframe will use DejaVu Sans as a substitute font. Text appearance may differ.'],
         };
         if (branch) branch.unshift(latest);
-        else uploaded.set(projectId, latest);
+        else {
+          agentMade.add(projectId);
+          uploaded.set(projectId, latest);
+        }
         return { projectId, version: latest };
       },
       fetch: async (_versionId, target, options) => {
@@ -1015,7 +1029,7 @@ export function createMockServices(params: URLSearchParams): Services {
       const projectId = /project (\S+),/.exec(request.instructions)?.[1] ?? 'p-1';
       const empty = !['p-1', 'p-2', 'p-3'].includes(projectId) && !agentMade.has(projectId);
       const variation = /, variation ([\w.-]+)\./.exec(request.instructions)?.[1] ?? 'main';
-      const number = empty ? 1 : branches.size ? nextVersion + 1 : 14;
+      const number = empty ? 1 : many ? 31 : branches.size ? nextVersion + 1 : 14;
       const call = async (id: string, name: string, input: Record<string, unknown>, text: string) => {
         onEvent({ kind: 'tool', id, name, input });
         await sleep(300);
@@ -1055,17 +1069,44 @@ export function createMockServices(params: URLSearchParams): Services {
           await call('t2', 'blitframe_create_variation_batch', { projectId }, JSON.stringify({ ...batch, status: 'queued', variations: [] }));
           return;
         }
+        const sizes = (params.get('sizes') ?? '').split(',').filter(Boolean);
+        if (sizes.length && projectId === 'p-1') {
+          const from = historyOf(projectId, variation);
+          const made = sizes.map((size) => ({ size, name: 'v' + from[0].number + '-' + size }));
+          const save = async ({ size, name }: (typeof made)[number], message: string) => {
+            if (cancelled) return;
+            const n = ++nextVersion;
+            const history = branches.get(name) ?? from;
+            const [w, h] = size.split('x').map(Number);
+            const composition = {
+              ...from[0].composition!,
+              width: w >= h ? 1080 : Math.round((1080 * w) / h),
+              height: w >= h ? Math.round((1080 * h) / w) : 1080,
+            };
+            branches.set(name, [{ ...version('v-' + n, projectId, n, 0), message, composition, parentVersionId: history[0].id }, ...history]);
+            await call('s' + n, 'blitframe_edit_project', { variation: name, message }, JSON.stringify({ id: 'v-' + n, number: n, message }));
+          };
+          for (const m of made) await save(m, m.size + ' layout');
+          for (const m of made.slice(0, 2)) await save(m, m.size + ' layout, spacing tidied');
+          onEvent({ kind: 'text', text: 'The ' + sizes.length + ' sizes are ready.' });
+          return;
+        }
         if (branches.size) nextVersion = number;
         const branch = branches.get(variation);
         if (branch) branch.unshift({ ...version('v-' + number, projectId, number, 0), parentVersionId: branch[0].id });
         else {
+          const parentVersionId = historyOf(projectId, 'main')[0]?.id ?? null;
           agentMade.add(projectId);
-          if (branches.size) uploaded.set(projectId, version('v-' + number, projectId, number, 0));
+          if (many || branches.size) uploaded.set(projectId, { ...version('v-' + number, projectId, number, 0), parentVersionId });
         }
         await call(
           't2',
           'blitframe_edit_project',
-          { variation, message: 'Headline set to Winter Edition' },
+          {
+            variation,
+            message: 'Headline set to Winter Edition',
+            ...(request.base && !request.base.latest ? { restoreFromVersionId: request.base.id } : {}),
+          },
           JSON.stringify({ id: 'v-' + number, number, message: 'Headline set to Winter Edition' }),
         );
         onEvent({ kind: 'text', text: 'Done. **Version ' + number + '** has:\n\n- the headline **WINTER EDITION**\n- a red can (`#D7263D`)' });

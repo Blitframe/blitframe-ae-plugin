@@ -1,17 +1,16 @@
 import { ChatResults, type ChatSelection } from './ChatResults';
 import { ResultPreview } from './Previews';
-import { variationLabel } from './VariationList';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AgentId, AgentInfo } from '../../core/agent/detect';
 import type { ModelDiscovery } from '../../core/agent/models';
-import type { Version } from '../../core/blitframe/types';
 import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
 import { useServices } from '../services';
 import { Markdown } from './markdown';
-import { useChats, type AdRef, type Attached, type Chats, type Step, type TurnRequest } from './chats';
+import { useChats, type AdRef, type Attached, type Chats, type Step, type TurnBase, type TurnRequest } from './chats';
 import { nameOf, ProjectFiles } from './ProjectFiles';
 import { MediaPreview } from './MediaPreview';
+import { split, variationTitle, type Final, type VersionRow } from './turnResults';
 import type { UploadStatus } from './UploadTask';
 
 interface Choice {
@@ -22,10 +21,10 @@ interface Choice {
 const PLAN: Record<AgentId, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' };
 
 const STEP_NAMES: Record<string, string> = {
-  create_variation: 'Made a variation',
-  create_variation_batch: 'Started a batch of variations',
-  get_variation_batch: 'Checked the variations',
-  list_variations: 'Read the variations',
+  create_variation: 'Prepared a version',
+  create_variation_batch: 'Started a batch of versions',
+  get_variation_batch: 'Checked the versions',
+  list_variations: 'Read its versions',
   get_project: 'Read the composition',
   inspect_layers: 'Read its layers',
   get_version: 'Read a version',
@@ -33,6 +32,7 @@ const STEP_NAMES: Record<string, string> = {
   list_project_files: 'Read its files',
   read_file: 'Read a file',
   edit_project: 'Made a new version',
+  save_version: 'Saved a version',
   create_upload: 'Prepared a file',
   complete_upload: 'Finished uploading',
   get_file_url: 'Located a file',
@@ -45,7 +45,16 @@ const STEP_NAMES: Record<string, string> = {
   read_data_json_reference: 'Read the format reference',
 };
 
-export function instructions(ad: AdRef, empty: boolean, inAfterEffects: number | null): string {
+export interface TurnContext {
+  empty: boolean;
+  here: number | null;
+  selected?: VersionRow;
+  rows: VersionRow[];
+}
+
+const nameVersion = (v: VersionRow) => 'V' + v.number + (v.title ? ' (' + v.title + ')' : '');
+
+export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnContext): string {
   return [
     'You work on compositions in Blitframe through the blitframe MCP tools, as the person signed in to Blitframe for After Effects.',
     'This chat is about the composition "' +
@@ -56,15 +65,38 @@ export function instructions(ad: AdRef, empty: boolean, inAfterEffects: number |
       ad.variation +
       '.' +
       (empty
-        ? ' It has no versions yet: write its first data.json from what the user asks for, and add it with edit_project.'
-        : inAfterEffects
-          ? ' Version ' + inAfterEffects + ' of it is open in After Effects.'
-          : ''),
-    'Work only on this project. For a single edit, pass the selected variation explicitly to edit_project. Render only when the user asks.',
-    'When asked for alternative variations, create named variations from the selected variation with create_variation or create_variation_batch (fromVariation). Keep the source unchanged. Check batch completion with get_variation_batch and report partial failures.',
-    'To change more than text, images or video, never write data.json out in a tool call: use the verified working file supplied for this turn. Only if absent, fetch the selected version with get_file_url and curl. Ignore paths from previous turns. Edit the local copy with small edits or a script, upload it (create_upload, PUT the bytes, then complete_upload and verify ready before editing) and pass that upload to edit_project. Read and write it as UTF-8.',
+        ? ' It has no versions yet: write its first data.json from what the user asks for, and save it with save_version.'
+        : (selected ? ' The user has ' + nameVersion(selected) + ' selected. A request applies to that version unless it names another one.' : '') +
+          (here ? ' Version ' + here + ' of it is open in After Effects.' : '')),
+    'Work only on this project.',
+    'Never start a render of any kind, including still frames to check your own work, unless the user asks for a render. This overrides any other guidance about checking with renders. Check the motion data instead.',
+    'The user sees one list called Versions, with every result as V1, V2, V3 and so on, whichever variation holds it. A request for four results must add exactly four versions to that list.',
+    'To change a version, pass its variation explicitly to edit_project. The result is the next version of that variation.',
+    'When asked for alternatives, other sizes or several results, make one variation for each result with create_variation or create_variation_batch, from the version it is based on (fromVersionId), and leave that version unchanged. Name it "v", the number of that version, "-" and a short description, such as v2-1x1 or v2-red. If the name is taken, add a short suffix. Check batch completion with get_variation_batch and report partial failures.',
+    'Finish and check each result before you save it, and save it once. If you still have to correct your own work, save the correction to the same variation, never to a new one: for each variation, the user sees only the last version saved in a request. For the same reason, never save two separate results to one variation in a request.',
+    ...(rows.length
+      ? [
+          'Newest versions: ' +
+            rows
+              .slice(0, 40)
+              .map(
+                (v) =>
+                  'V' +
+                  v.number +
+                  ' = variation ' +
+                  v.variation +
+                  (v.composition ? ', ' + v.composition.width + 'x' + v.composition.height : '') +
+                  (v.from ? ', made from V' + v.from : '') +
+                  ', id ' +
+                  v.id,
+              )
+              .join('; ') +
+            '.',
+        ]
+      : []),
+    'To change more than text, images or video, never write data.json out in a tool call: edit the working file named in this message with small edits or a script, then save it with save_version, which uploads it and any new files. Only if no working file is named, fetch the selected version with get_file_url and curl. A working file path from an earlier message is stale unless this message names the same path. Read and write it as UTF-8.',
     'When appending a scene, inspect the master sequence and a working neighboring transition. Preserve cadence, overlap, nested timing (shift start, in and out together), controllers and independent product assets. Check BOTH sides of the new transition. The former last scene may have no exit for its price, badge or other elements. Inspect parenting AND keyframes. Make those elements follow the outgoing product as the new one enters, preserving their positions during the hold by converting coordinates to the controller space or matching its motion. Do not just assign a parent index. Leave unrelated scenes unchanged. Check the outgoing, overlap and hold frames against the motion data before saving.',
-    'After a save, say the version number and describe the change briefly. Use plain After Effects language for replies, version names and messages. Say latest version, Original, variation and save a version. Never call a version a head, a variation a branch, or a save a commit. Keep internal IDs, JSON property names and commands out of user-facing copy. Only claim a visual check when you actually inspected the result.',
+    'After a save, give the number of each version the user will see and describe the change briefly. Do not mention versions you corrected along the way. Use plain After Effects language for replies, version names and messages. Say version and save a version. Never call a version a head, a variation a branch, or a save a commit, and never send the user to a Variations tab: there is only the Versions list. Keep internal IDs, JSON property names and commands out of user-facing copy. Only claim a visual check when you actually inspected the result.',
     'When you render, give the user the download link, and a render link if they asked to share it.',
   ].join('\n');
 }
@@ -75,8 +107,8 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 function attachedText(files: Attached[]): string {
   if (!files.length) return '';
   return (
-    '\n\nAttached files. To put one in the composition, add it with edit_project as files {path, uploadId}, the path with the same extension; ' +
-    'each upload serves one edit within an hour. You can read each where it is on this computer.\n' +
+    '\n\nAttached files, with their paths on this computer. To put one in the composition, add it to the working file as an asset whose p is that path and u is empty; save_version uploads it. ' +
+    'For a swap through edit_project use its uploadId; each upload serves one edit within an hour. You can read each where it is on this computer.\n' +
     files.map((f) => '- ' + nameOf(f.path) + ': ' + (f.upload ? 'uploadId ' + f.upload : 'not uploaded') + ', ' + f.path).join('\n')
   );
 }
@@ -98,7 +130,7 @@ const elapsed = (ms: number) => {
 };
 
 // A failed read is the agent finding its way and costs nothing; a failed change means the person did not get what they asked for.
-const changes = (s: Step) => /(?:^|__|blitframe_)(?:edit_project|render|create_render_link)$/.test(s.name);
+const changes = (s: Step) => /(?:^|__|blitframe_)(?:edit_project|save_version|render|create_render_link)$/.test(s.name);
 
 function stepText(s: Step): string {
   if (s.name === 'command' || s.name === 'Bash') return 'Worked on local files';
@@ -122,7 +154,9 @@ export function ChatView({
   disabled,
   linked,
   hereNumber,
-  before,
+  selected,
+  rows,
+  baseFor,
   onFirstMessage,
   onOpenVersion,
   selection,
@@ -136,10 +170,12 @@ export function ChatView({
   folder: string | null;
   disabled: boolean;
   linked: ReadonlyMap<string, { comp: { name: string }; versionId: string | null }>;
-  hereNumber: number | null;
-  before: () => Promise<Version | undefined>;
+  hereNumber: (variation: string) => number | null;
+  selected?: VersionRow;
+  rows: VersionRow[];
+  baseFor: (ad: AdRef, selected?: VersionRow) => () => Promise<TurnBase | undefined>;
   onFirstMessage: (text: string) => void;
-  onOpenVersion: (versionId: string, replace: boolean, variation: string) => void;
+  onOpenVersion: (versionId: string, replace: boolean) => void;
   selection: ChatSelection;
 }) {
   const services = useServices();
@@ -246,9 +282,13 @@ export function ChatView({
   const effort = pick && efforts.includes(pick.effort) ? pick.effort : '';
   const label = model ? agent?.name + ' · ' + model.name : outdated ? 'Update ' + agent.name : loaded ? 'Choose model' : 'Loading models…';
   const canSend = !!model && !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
-  const latest = useRef({ variation: ad.variation, text: '' });
+  const describe = (target: AdRef) => {
+    const version = selected?.variation === target.variation ? selected : rows.find((v) => v.variation === target.variation);
+    return instructions({ ...target, name: ad.name }, { empty, here: hereNumber(target.variation), selected: version, rows });
+  };
+  const latest = useRef(describe);
   useEffect(() => {
-    latest.current = { variation: ad.variation, text: instructions(ad, empty, hereNumber) };
+    latest.current = describe;
   });
 
   const submit = (typed: string, attached: Attached[]) => {
@@ -264,7 +304,7 @@ export function ChatView({
       command: agent.command,
       agent: agent.id,
       prompt: text + attachedText(attached),
-      instructions: upload ? '' : instructions(ad, empty, hereNumber),
+      instructions: upload ? '' : describe(chats.target(key) ?? ad),
       session: current.sessions[agent.id] ?? null,
       model: model.id,
       effort,
@@ -277,13 +317,11 @@ export function ChatView({
       return true;
     }
     store.set('chat.last.' + adKey, chatId);
-    if (running)
-      chats.correct(key, ad, { shown, request }, before, () =>
-        latest.current.variation === ad.variation ? latest.current.text : request.instructions,
-      );
+    const target = chats.target(key);
+    if (target) chats.correct(key, target, { shown, request }, baseFor(target), () => latest.current(target));
     else {
       if (!entries.length) onFirstMessage(text);
-      void chats.send(key, ad, request, before, shown);
+      void chats.send(key, ad, request, baseFor(ad, selected), shown);
     }
     return true;
   };
@@ -321,6 +359,66 @@ export function ChatView({
   // One spinner at a time: the step's own while it runs, else the working line's.
   const stepRunning = last?.role === 'steps' && last.steps.some((st) => st.state === 'running');
 
+  const versionCard = (v: Final, i: number) => {
+    const listed = selection.find(v.id);
+    const name = listed?.title ?? variationTitle(v.variation);
+    const message = listed ? listed.name || listed.message : v.message;
+    const here = linked.get(v.variation);
+    const replaceName = here?.comp.name;
+    const active = selection.version === v.id;
+    return (
+      <div className="chat-version" key={i} data-chat-version={v.number}>
+        <button
+          className="chat-version-pick"
+          aria-label={'Select Version ' + v.number + ' in Versions'}
+          aria-pressed={active}
+          onClick={() => selection.pick(v.id)}
+        >
+          <ResultPreview id={v.id} renders={selection.renders} previews={selection.previews}>
+            {(image) => image}
+          </ResultPreview>
+          <span className="chat-version-text">
+            <strong>Version {v.number}</strong>
+            <span className="muted ellipsis" title={[name, message].filter(Boolean).join(' · ')}>
+              {name && name + ' · '}
+              {message}
+            </span>
+          </span>
+          <Icon name={active ? 'ok' : 'chevronRight'} />
+        </button>
+        <div className="chat-version-actions">
+          {v.id === here?.versionId ? (
+            <span className="here">In After Effects</span>
+          ) : (
+            <>
+              {replaceName && (
+                <button
+                  className="outline"
+                  disabled={disabled}
+                  onClick={() => onOpenVersion(v.id, true)}
+                  title={'Replace ' + replaceName + ' in After Effects with version ' + v.number}
+                  data-chat-replace-version
+                >
+                  <span className="ellipsis">Replace {replaceName}</span>
+                </button>
+              )}
+              <button
+                className="outline"
+                disabled={disabled}
+                onClick={() => onOpenVersion(v.id, false)}
+                title="Open it as a new composition in After Effects"
+                data-chat-open-version
+              >
+                {replaceName ? 'Open as new' : 'Open in After Effects'}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+  const target = chats.target(key);
+
   return (
     <div
       className={'chat' + (dropping ? ' dropping' : '')}
@@ -349,7 +447,7 @@ export function ChatView({
       >
         {current.messages.length === 0 && !waiting.length && (
           <div className="chat-start" data-chat-start>
-            <h2>{empty ? 'What should ' + ad.name + ' be?' : 'What should change in ' + (ad.variation === 'main' ? ad.name : ad.variation) + '?'}</h2>
+            <h2>{empty ? 'What should ' + ad.name + ' be?' : 'What should change in ' + ad.name + '?'}</h2>
             <p>
               {failure
                 ? 'You can still leave a message. It will wait until the upload succeeds.'
@@ -403,10 +501,13 @@ export function ChatView({
                 <Markdown text={m.text} onLink={(url) => services.openUrl(url)} />
               </div>
             );
-          if (m.role === 'results')
+          if (m.role === 'results') {
+            const { finals } = split(m, selection.find);
+            if (finals.length === 1 && !m.pending.length && !m.failed) return versionCard(finals[0], i);
             return (
               <ChatResults
                 key={key + '/' + i}
+                finals={finals}
                 selection={selection}
                 project={ad.projectId}
                 chats={chats}
@@ -415,62 +516,9 @@ export function ChatView({
                 space={resultSpace}
               />
             );
-          if (m.role === 'version') {
-            const target = m.version.variation ?? 'main';
-            const here = linked.get(target);
-            const replaceName = here?.comp.name;
-            const active = target === ad.variation && selection.version === m.version.id;
-            return (
-              <div className="chat-version" key={i} data-chat-version={m.version.number}>
-                <button
-                  className="chat-version-pick"
-                  aria-label={'Select Version ' + m.version.number + ' in Versions'}
-                  aria-pressed={active}
-                  onClick={() => selection.pick(target, m.version)}
-                >
-                  <ResultPreview id={m.version.id} renders={selection.renders} previews={selection.previews} number={m.version.number}>
-                    {(image) => image}
-                  </ResultPreview>
-                  <span className="chat-version-text">
-                    <strong>Version {m.version.number}</strong>
-                    <span className="muted ellipsis" title={variationLabel(target) + ' · ' + m.version.message}>
-                      {target === 'main' ? '' : variationLabel(target) + ' · '}
-                      {m.version.message}
-                    </span>
-                  </span>
-                  <Icon name={active ? 'ok' : 'chevronRight'} />
-                </button>
-                <div className="chat-version-actions">
-                  {m.version.id === here?.versionId ? (
-                    <span className="here">In After Effects</span>
-                  ) : (
-                    <>
-                      {replaceName && (
-                        <button
-                          className="outline"
-                          disabled={disabled}
-                          onClick={() => onOpenVersion(m.version.id, true, target)}
-                          title={'Replace ' + replaceName + ' in After Effects with version ' + m.version.number}
-                          data-chat-replace-version
-                        >
-                          <span className="ellipsis">Replace {replaceName}</span>
-                        </button>
-                      )}
-                      <button
-                        className="outline"
-                        disabled={disabled}
-                        onClick={() => onOpenVersion(m.version.id, false, target)}
-                        title="Open it as a new composition in After Effects"
-                        data-chat-open-version
-                      >
-                        {replaceName ? 'Open as new' : 'Open in After Effects'}
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
           }
+          if (m.role === 'version')
+            return selection.hidden.has(m.version.id) ? null : versionCard({ ...m.version, variation: m.version.variation ?? 'main' }, i);
           const live = !!running && i === current.messages.length - 1;
           const failed = m.steps.some((s) => s.state === 'failed' && changes(s));
           if (!live && !open.has(i))
@@ -579,7 +627,15 @@ export function ChatView({
             ref={input}
             rows={1}
             autoFocus
-            placeholder={empty ? 'Describe the composition' : ad.variation === 'main' ? 'Describe a change' : 'Describe a change to ' + ad.variation}
+            placeholder={
+              empty
+                ? 'Describe the composition'
+                : target
+                  ? 'Add to this request'
+                  : selected
+                    ? 'Describe a change to V' + selected.number
+                    : 'Describe a change'
+            }
             value={draft}
             disabled={disabled}
             onChange={(e) => {

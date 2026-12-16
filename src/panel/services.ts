@@ -97,6 +97,7 @@ export interface BlitframeService {
       replacements?: ReadonlyMap<string, string>;
       fontLicenseAccepted: boolean;
       fonts?: FontFile[];
+      sources?: Record<string, string>;
       signal?: AbortSignal;
       onProgress?: (p: PublishProgress) => void;
     },
@@ -163,7 +164,7 @@ export interface Services {
   agentSignIn(agent: AgentInfo): void;
   agentModels(agent: AgentInfo): Promise<ModelDiscovery>;
   // Runs one chat turn with the agent, serving it the tools for as long as the turn lasts.
-  runAgent(request: Omit<RunRequest, 'mcpUrl'>, onEvent: (e: AgentEvent) => void): RunHandle;
+  runAgent(request: Omit<RunRequest, 'mcpUrl' | 'localMcpUrl'>, onEvent: (e: AgentEvent) => void): RunHandle;
   // Development builds only: raw ExtendScript for the corpus runner (devJobs.ts).
   devEval?: (script: string) => Promise<string>;
 }

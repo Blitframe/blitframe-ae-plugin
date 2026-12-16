@@ -5,11 +5,13 @@ import {
   getPadValue,
   getPropertyDimensions,
   isSeparatedProp,
-  keyIndexAtTime,
+  keyIndices,
   normalizeValueDimensions,
+  separateCoincidentKeys,
+  setExpression,
+  setKeys,
   unwrapShapeData,
   validFrameRate,
-  wrapLottieExpression,
 } from './utils';
 
 // The engine renders values After Effects' own controls do not allow (a range selector at 130%, a text spacing under its minimum).
@@ -36,6 +38,47 @@ function clampToPropertyRange(aeProp: AeProperty, val: Lottie, logger: ImportLog
     }
   }
   return clamped;
+}
+
+function isSpatialProperty(aeProp: AeProperty): boolean {
+  try {
+    var pType = aeProp.propertyValueType;
+    return pType === PropertyValueType.TwoD_SPATIAL || pType === PropertyValueType.ThreeD_SPATIAL;
+  } catch (e) {
+    try {
+      return !!aeProp.isSpatial;
+    } catch (e2) {
+      return false;
+    }
+  }
+}
+
+function applySpatialTangents(aeProp: AeProperty, keyframes: Lottie[], values: Lottie[], frameRate: number): void {
+  // Tangents match the property: TwoD_SPATIAL takes 2 elements, ThreeD_SPATIAL 3.
+  var tanDims = aeProp.propertyValueType === PropertyValueType.TwoD_SPATIAL ? 2 : 3;
+  var indices = keyIndices(aeProp, keyframes, frameRate);
+  var restoreValue = aeProp.matchName === 'ADBE Orientation';
+  var n = -1;
+  for (var i = 0; i < keyframes.length; i++) {
+    var kf = keyframes[i];
+    if (kf.t === undefined || kf.s === undefined) continue;
+    n++;
+    if (indices[i] < 1) continue;
+    var outTan = kf.to || [];
+    var inTan = (i > 0 && keyframes[i - 1].ti) || [];
+    outTan = normalizeValueDimensions(outTan.length ? outTan : [0, 0, 0], tanDims);
+    inTan = normalizeValueDimensions(inTan.length ? inTan : [0, 0, 0], tanDims);
+    aeProp.setSpatialTangentsAtKey(indices[i], inTan, outTan);
+    // AE moves the key itself when its tangents are set on Orientation (a last key at [352, 350, 140] became
+    // [352, 350, 0]); setting the value again keeps the tangents and restores it.
+    if (restoreValue) {
+      try {
+        aeProp.setValueAtKey(indices[i], values[n]);
+      } catch (e) {
+        // the key keeps AE's value
+      }
+    }
+  }
 }
 
 // A Lottie property (static or animated) onto an AE property: dimensions normalised, spatial tangents and temporal easing set.
@@ -82,70 +125,24 @@ export function applyProperty(aeProp: AeProperty, lottieProp: Lottie, frameRate:
       }
     }
   } else if (lottieProp.a === 1 && Array.isArray(lottieProp.k)) {
-    var keyframes = lottieProp.k;
+    var keyframes = separateCoincidentKeys(lottieProp.k);
     if (logger && logger.verbose) logger.log('      Animated: ' + keyframes.length + ' keys');
+    var times: number[] = [];
+    var values: Lottie[] = [];
     for (var i = 0; i < keyframes.length; i++) {
       var kf = keyframes[i];
-
-      if (kf.t !== undefined && kf.s !== undefined) {
-        var time = kf.t / frameRate;
-        val = kf.s;
-
-        if (expectedDims === 1 && Array.isArray(val) && val.length >= 1) {
-          val = val[0];
-        } else if (Array.isArray(val)) {
-          val = normalizeValueDimensions(val, expectedDims, padValue);
-        }
-
-        val = clampToPropertyRange(aeProp, val, logger);
-        aeProp.setValueAtTime(time, val);
-
-        // Only TwoD_SPATIAL and ThreeD_SPATIAL take spatial tangents; calling it on COLOR, ThreeD, TwoD or OneD throws.
-        var isSpatial = false;
-        try {
-          var pType = aeProp.propertyValueType;
-          if (pType === PropertyValueType.TwoD_SPATIAL || pType === PropertyValueType.ThreeD_SPATIAL) {
-            isSpatial = true;
-          }
-        } catch (e) {
-          try {
-            isSpatial = !!aeProp.isSpatial;
-          } catch (e2) {
-            // neither flag is readable: treat as not spatial
-          }
-        }
-
-        if (isSpatial) {
-          var keyIndex = keyIndexAtTime(aeProp, time);
-          if (keyIndex > 0) {
-            var outTan = kf.to ? kf.to : [];
-            var inTan = [];
-            if (i > 0) {
-              var prevKf = keyframes[i - 1];
-              if (prevKf.ti) inTan = prevKf.ti;
-            }
-
-            // Tangents match the property: TwoD_SPATIAL takes 2 elements, ThreeD_SPATIAL 3.
-            var tanDims = aeProp.propertyValueType === PropertyValueType.TwoD_SPATIAL ? 2 : 3;
-            outTan = normalizeValueDimensions(outTan.length ? outTan : [0, 0, 0], tanDims);
-            inTan = normalizeValueDimensions(inTan.length ? inTan : [0, 0, 0], tanDims);
-
-            if (typeof aeProp.setSpatialTangentsAtKey === 'function') {
-              aeProp.setSpatialTangentsAtKey(keyIndex, inTan, outTan);
-            } else if (typeof aeProp.setSpatialTangentsAtTime === 'function') {
-              aeProp.setSpatialTangentsAtTime(time, inTan, outTan);
-            }
-            // AE moves the key itself when its tangents are set on Orientation (a last key at [352, 350, 140] became
-            // [352, 350, 0]); setting the value again keeps the tangents and restores it.
-            try {
-              aeProp.setValueAtKey(keyIndex, val);
-            } catch (e) {
-              // the key keeps AE's value
-            }
-          }
-        }
+      if (kf.t === undefined || kf.s === undefined) continue;
+      val = kf.s;
+      if (expectedDims === 1 && Array.isArray(val) && val.length >= 1) {
+        val = val[0];
+      } else if (Array.isArray(val)) {
+        val = normalizeValueDimensions(val, expectedDims, padValue);
       }
+      times.push(kf.t / frameRate);
+      values.push(clampToPropertyRange(aeProp, val, logger));
     }
+    setKeys(aeProp, times, values);
+    if (isSpatialProperty(aeProp)) applySpatialTangents(aeProp, keyframes, values, frameRate);
     // Eases go on once every key exists: each one reads the segment to the next key.
     applyLottieEasing(aeProp, keyframes, frameRate, expectedDims, padValue, logger);
   }
@@ -153,7 +150,7 @@ export function applyProperty(aeProp: AeProperty, lottieProp: Lottie, frameRate:
   // The Bodymovin expression on the property ("x"); the values above are its pre-expression base.
   if (typeof lottieProp.x === 'string') {
     try {
-      aeProp.expression = wrapLottieExpression(lottieProp.x);
+      setExpression(aeProp, lottieProp);
       if (logger) logger.log('      Expression applied');
     } catch (e) {
       if (logger) logger.log('      [Warn] Expression failed: ' + e.toString());
@@ -218,17 +215,20 @@ export function applyPathProperty(aeProp: AeProperty, lottieProp: Lottie, frameR
 
   var shapeObj;
   if (lottieProp.a === 1) {
-    var keyframes = lottieProp.k;
+    var keyframes = separateCoincidentKeys(lottieProp.k);
+    var times: number[] = [];
+    var shapeValues: Shape[] = [];
     for (var i = 0; i < keyframes.length; i++) {
       var kf = keyframes[i];
-      var time = kf.t / frameRate;
       shapeObj = buildShapeValue(kf.s);
       if (shapeObj) {
-        aeProp.setValueAtTime(time, shapeObj);
+        times.push(kf.t / frameRate);
+        shapeValues.push(shapeObj);
       } else if (logger) {
         logger.log('      [Warn] Path keyframe ' + i + ' (t=' + kf.t + ') has no usable shape data');
       }
     }
+    setKeys(aeProp, times, shapeValues);
     applyLottieEasing(aeProp, keyframes, frameRate, 0, 0, logger);
   } else {
     shapeObj = buildShapeValue(lottieProp.k);

@@ -149,38 +149,33 @@ const SCREENS: Screen[] = [
     },
   },
   {
-    name: 'blitframe-variations',
+    name: 'blitframe-many-versions',
     state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=240',
     normalOnly: true,
     reach: async (page) => {
-      await page.getByRole('button', { name: /^Variations/i }).click();
-      await page.locator('[data-variation="sunset"]').waitFor();
-      await page.locator('[data-variation="main"] img').waitFor({ state: 'attached', timeout: 20000 });
-      await previewFrame(page);
+      await page.locator('[data-version="255"]').waitFor({ timeout: 25000 });
     },
   },
   {
-    name: 'blitframe-variation-versions',
-    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&variations=10',
+    name: 'blitframe-sizes',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&sizes=1x1,9x16,4x5,21x9',
     normalOnly: true,
     reach: async (page) => {
-      await page.getByRole('button', { name: /^Variations/i }).click();
-      await page.locator('[data-variation="sunset"] button').click();
-      await page.getByRole('button', { name: /^Versions/i }).click();
-      await page.locator('[data-version="25"].picked').waitFor();
-      await previewFrame(page);
+      await page.locator('[data-chat-input]').fill('Make four sizes.');
+      await page.locator('[data-chat-send]').click();
+      await page.locator('[data-chat-results]').waitFor({ timeout: 20000 });
+      await page.locator('[data-version="19"].picked').waitFor();
     },
   },
   {
     name: 'blitframe-batch',
-    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&batch=240',
+    state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=1&batch=24',
     normalOnly: true,
     reach: async (page) => {
-      await page.locator('[data-chat-input]').fill('Make 240 variations.');
+      await page.locator('[data-chat-input]').fill('Make 24 versions.');
       await page.locator('[data-chat-send]').click();
-      await page.getByRole('button', { name: 'Select look-004 in Variations' }).click();
-      await page.locator('[data-variation="look-004"].picked').waitFor();
-      await page.locator('[data-variation="look-004"] img').waitFor({ state: 'attached', timeout: 20000 });
+      await page.getByRole('button', { name: 'Select V17 · V13-look-004 in Versions' }).click();
+      await page.locator('[data-version="17"].picked').waitFor();
       await previewFrame(page);
     },
   },

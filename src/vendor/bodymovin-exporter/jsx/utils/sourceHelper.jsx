@@ -470,6 +470,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
         var file = renderFileData.file;
         var currentSourceFile = currentSourceData.source.file;
         currentSourceFile.copy(file.fsName);
+        bm_eventDispatcher.sendEvent('bm:asset:source', {p: imageName, source: currentSourceFile.fsName});
         assetsArray.push({
             id: currentSourceData.id,
             w: currentSourceData.width,
@@ -494,6 +495,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
         var file = renderFileData.file;
         var currentSourceFile = currentSourceData.source.file;
         currentSourceFile.copy(file.fsName);
+        bm_eventDispatcher.sendEvent('bm:asset:source', {p: modelName, source: currentSourceFile.fsName});
         assetsArray.push({
             id: currentSourceData.id,
             t: 'model',
@@ -652,6 +654,7 @@ $.__bodymovin.bm_sourceHelper = (function () {
         } else {
             var currentSourceFile = currentSourceData.source.file;
             currentSourceFile.copy(file.fsName);
+            bm_eventDispatcher.sendEvent('bm:asset:source', {p: imageName, source: currentSourceFile.fsName});
 
             bm_eventDispatcher.sendEvent('bm:image:process', {
                 /***

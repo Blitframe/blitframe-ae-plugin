@@ -1,42 +1,49 @@
 import { NoThumbnail } from './NoThumbnail';
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { ScrollPages } from '../components/ScrollPages';
-import { VariationList, variationLabel, type VariationBrowser } from './VariationList';
-import { useServices } from '../services';
-import type { Page, Version } from '../../core/blitframe/types';
+import type { Version } from '../../core/blitframe/types';
+import type { CompositionInfo } from '../../shared/bridge';
 import { ago } from '../../core/format';
 import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
+import { fromLabel, type VersionRow } from './turnResults';
 import type { Renders } from './useRenders';
 import type { Upload } from './UploadTask';
 
 const ratio = (c?: Version['composition']) => (c ? c.width + ' / ' + c.height : '16 / 9');
 
+const FIRST = 50;
+const MORE = 50;
+const SEARCH_FROM = 20;
+
+const matchesQuery = (v: VersionRow, q: string) =>
+  q === String(v.number) || q === 'v' + v.number || [v.title, v.name ?? '', v.message].some((text) => text.toLowerCase().includes(q));
+
+const cutOf = (rows: VersionRow[]) => (rows.length > FIRST ? rows[FIRST - 1].number : 0);
+
 // The ad's versions in Blitframe, newest first, each with its video. The chosen one plays on top and opens in After Effects from
 // there, as a new composition or in place of the one from this ad; the one in After Effects is marked.
 export function VersionsPanel({
-  projectId,
-  variation,
-  firstPage,
-  pendingVersion,
-  pendingPoster,
-  historyReset,
-  browser,
-  pinned,
+  versions,
+  complete,
+  incomplete,
+  onRetry,
+  reset,
+  mixed,
+  pinnedId,
   loading,
   empty,
-  hereId,
-  selectedId,
+  linked,
+  selected,
   autoPlay,
   busy,
   waitingId,
-  replaceName,
   upload,
   onCancelUpload,
   listHeight,
   compact,
   renders,
-  onSelect: select,
+  onSelect,
   onOpen,
   onOpenUrl,
   onUpload,
@@ -45,79 +52,70 @@ export function VersionsPanel({
   onRestore,
   onCopy,
 }: {
-  projectId: string;
-  variation: string;
-  firstPage: Page<Version> | null;
-  pendingVersion?: Version;
-  pendingPoster?: string | null;
-  historyReset: number;
-  browser: VariationBrowser;
-  pinned: Version | null;
+  versions: VersionRow[] | null;
+  complete: boolean;
+  incomplete: boolean;
+  onRetry: () => void;
+  reset: number;
+  mixed: boolean;
+  pinnedId: string | null;
   loading: boolean;
   empty: ReactNode;
-  hereId: string | null;
-  selectedId: string | null;
+  linked: ReadonlyMap<string, { comp: CompositionInfo; versionId: string | null }>;
+  selected: VersionRow | null;
   autoPlay: boolean;
   busy: boolean;
   waitingId: string | null;
-  replaceName: string | null;
   upload?: Upload;
   onCancelUpload?: () => void;
   listHeight: number | null;
   compact: boolean;
   renders: Renders;
-  onSelect: (v: Version, play?: boolean) => void;
-  onOpen: (v: Version, replace: boolean) => void;
+  onSelect: (v: VersionRow, play?: boolean) => void;
+  onOpen: (v: VersionRow, replace: boolean) => void;
   onOpenUrl: (url: string) => void;
   onUpload: (() => void) | null;
   sendName?: string | null;
   onSend?: (() => void) | null;
-  onRestore?: (v: Version) => void;
-  onCopy?: (v: Version) => void;
+  onRestore?: (v: VersionRow) => void;
+  onCopy?: (v: VersionRow) => void;
 }) {
-  const { blitframe } = useServices();
   const uploading = upload?.status.text;
   const failed = !!upload?.status.failure;
-  const versions = firstPage?.items;
-  const hasVariations =
-    browser.first?.items.length === 0 ||
-    variation !== 'main' ||
-    browser.open ||
-    !!browser.first?.next ||
-    !!browser.first?.items.some((v) => v.name !== 'main');
-  const looking = browser.open;
-  // The tabbed browser searches variations only. Keep the standalone
-  // history search for compositions with multiple pages and no variations.
-  const [historySearch, setHistorySearch] = useState<{ reset: number; text: string } | null>(null);
-  const standalone = !hasVariations && !!firstPage?.next;
-  const query = standalone && historySearch?.reset === historyReset ? historySearch.text : null;
-  const setQuery = (text: string | null) => setHistorySearch(text === null ? null : { reset: historyReset, text });
+  const [search, setSearch] = useState<{ reset: number; text: string } | null>(null);
+  const query = search?.reset === reset ? search.text : null;
+  const setQuery = (text: string | null) => setSearch(text === null ? null : { reset, text });
   const q = query?.trim() ?? '';
-  const display = variationLabel(variation);
-  const linked = !q && pinned && versions && !versions.some((item) => item.id === pinned.id) ? pinned : null;
-  const originalHead = variation !== 'main' ? browser.first?.items.find((item) => item.name === 'main')?.headVersionId : undefined;
-  const [chosen, setChosen] = useState<Version | null>(null);
-  const onSelect = (version: Version, play = true) => {
-    setChosen(version);
-    select(version, play);
+  const matches = useMemo(() => (versions && q ? versions.filter((v) => matchesQuery(v, q.toLowerCase())) : (versions ?? [])), [versions, q]);
+  const listKey = JSON.stringify([reset, q, complete]);
+  const [savedCut, setCut] = useState({ key: listKey, at: cutOf(matches) });
+  if (savedCut.key !== listKey) setCut({ key: listKey, at: cutOf(matches) });
+  const cut = savedCut.key === listKey ? savedCut.at : cutOf(matches);
+  const pinned = !q ? matches.find((v) => v.id === pinnedId && v.number < cut) : undefined;
+  const first = useMemo(() => {
+    const items = matches.filter((v) => v.number >= cut);
+    return { items: pinned ? [pinned, ...items] : items, next: items.length < matches.length ? String(cut) : null };
+  }, [matches, cut, pinned]);
+  const newestOf = useMemo(() => {
+    const newest = new Map<string, string>();
+    for (const v of versions ?? []) if (!newest.has(v.variation)) newest.set(v.variation, v.id);
+    return newest;
+  }, [versions]);
+  const hereOf = (v: VersionRow) => linked.get(v.variation);
+  const hereNumberOf = (v: VersionRow) => {
+    const id = hereOf(v)?.versionId;
+    return (id && versions?.find((x) => x.id === id)?.number) || null;
   };
   const [menuFor, setMenuFor] = useState<{ id: string; at: CSSProperties } | null>(null);
   const [menuOpen, setMenuOpen, menuRoot] = useMenu<HTMLDivElement>();
   const [broken, setBroken] = useState<string | null>(null);
   const shownMenu = menuOpen ? (menuFor?.id ?? null) : null;
   const [openMenu, setOpenMenu, openRoot] = useMenu<HTMLDivElement>();
-  const hereNumber = (versions?.find((v) => v.id === hereId) ?? (pinned?.id === hereId ? pinned : null))?.number ?? null;
-  const selected =
-    versions?.find((v) => v.id === selectedId) ??
-    (chosen?.id === selectedId ? chosen : null) ??
-    (pinned?.id === selectedId ? pinned : null) ??
-    versions?.[0] ??
-    pendingVersion ??
-    null;
-  // Frame the composition once. A portrait variation in a landscape campaign
-  // fits inside that frame rather than pushing the tabs down the panel.
-  const [frame, setFrame] = useState<string>();
-  if (hasVariations && !frame && selected?.composition) setFrame(ratio(selected.composition));
+  const frame = useMemo(() => {
+    if (!mixed) return undefined;
+    const shapes = (versions ?? []).flatMap((v) => (v.composition ? [v.composition] : []));
+    return ratio(shapes.reduce((a, c) => (c.width * a.height > a.width * c.height ? c : a), shapes[0]));
+  }, [versions, mixed]);
   const problemOf = (v: Version) =>
     v.renderable
       ? ''
@@ -128,34 +126,9 @@ export function VersionsPanel({
   };
 
   const head = (
-    <div key="header" className={'versions-head' + (hasVariations ? ' with-variations' : '')} data-searching={query !== null || undefined}>
-      {hasVariations ? (
-        <>
-          <button className="colhead v-tab" aria-pressed={!looking} onClick={() => browser.switchTab(false)}>
-            Versions
-            <span className="muted version-count">
-              {versions?.length ?? (loading ? '…' : '')}
-              {firstPage?.next ? '+' : ''}
-            </span>
-          </button>
-          <button className="colhead v-tab" aria-pressed={looking} onClick={() => browser.switchTab(true)}>
-            Variations
-            {browser.first && !browser.first.next && browser.first.items.length > 1 && (
-              <span className="muted">{browser.first.items.length - 1}</span>
-            )}
-          </button>
-        </>
-      ) : (
-        <>
-          <span className="colhead">Versions</span>
-          {versions && (
-            <span className="muted">
-              {versions.length}
-              {firstPage?.next ? '+' : ''}
-            </span>
-          )}
-        </>
-      )}
+    <div className="versions-head" data-searching={query !== null || undefined}>
+      <span className="colhead">Versions</span>
+      {versions && <span className="muted">{versions.length}</span>}
       {query !== null && (
         <div className="history-find">
           <input
@@ -178,7 +151,7 @@ export function VersionsPanel({
           </button>
         </div>
       )}
-      {query === null && standalone && (
+      {query === null && (versions?.length ?? 0) > SEARCH_FROM && (
         <button className="icon" title="Search versions" aria-label="Search versions" onClick={() => setQuery('')}>
           <Icon name="search" />
         </button>
@@ -218,19 +191,13 @@ export function VersionsPanel({
       )}
     </div>
   );
-  // Keep the list mounted through preview loads and give both tabs the
-  // same footprint, including the search field in Variations.
   const history = (timeline: ReactNode) => (
-    <div className="history-body" key="history" style={listHeight ? ({ '--list-height': listHeight + 'px' } as CSSProperties) : undefined}>
-      {looking ? (
-        <VariationList browser={browser} projectId={projectId} variation={variation} head={versions?.[0] ?? pendingVersion} renders={renders} />
-      ) : (
-        timeline
-      )}
+    <div className="history-body" style={listHeight ? ({ '--list-height': listHeight + 'px' } as CSSProperties) : undefined}>
+      {timeline}
     </div>
   );
 
-  if (!selected || (!versions && !looking))
+  if (!selected || !versions)
     return (
       <div className="versions" data-versions aria-busy={loading}>
         {upload?.to.kind === 'new' ? (
@@ -250,26 +217,6 @@ export function VersionsPanel({
               </div>
             </div>
           </>
-        ) : hasVariations ? (
-          <>
-            <div className="preview-area" style={{ aspectRatio: frame ?? '16 / 9' }} aria-busy={loading}>
-              <div className="player" data-player>
-                {loading && pendingPoster ? (
-                  <img className="pending-poster" src={pendingPoster} alt="" />
-                ) : loading ? (
-                  <Icon name="spinner" className="spin" />
-                ) : looking && !versions ? (
-                  empty
-                ) : null}
-              </div>
-            </div>
-            <div className="player-caption">
-              <div className="player-title">
-                <strong className="ellipsis">{display}</strong>
-                <span className="muted">{loading ? 'Loading…' : 'No preview'}</span>
-              </div>
-            </div>
-          </>
         ) : loading ? (
           <div className="player player-none" data-player>
             <Icon name="spinner" className="spin" />
@@ -285,7 +232,7 @@ export function VersionsPanel({
                     <Icon name="spinner" className="spin" />
                   </span>
                   <span className="v-text">
-                    <strong>v1</strong>
+                    <strong>V1</strong>
                     <span className="v-sub ellipsis muted" title={upload.ad.name}>
                       {upload.ad.name}
                     </span>
@@ -316,8 +263,11 @@ export function VersionsPanel({
     renders.errorOf(selected.id) ?? (video?.status === 'failed' ? 'The render failed: ' + (video.error?.message ?? 'no reason given') : null);
   const poster = renders.posterOf(selected);
   const c = selected.composition;
-  const here = selected.id === hereId;
+  const here = selected.id === hereOf(selected)?.versionId;
+  const hereNumber = hereNumberOf(selected);
   const newer = hereNumber !== null && selected.number > hereNumber;
+  const replaceName = hereOf(selected)?.comp.name ?? null;
+  const summary = [fromLabel(selected), selected.name || selected.message].filter(Boolean).join(' · ');
   const openAction = waitingId === selected.id ? 'Waiting for ' : 'Open in ';
 
   return (
@@ -401,16 +351,15 @@ export function VersionsPanel({
       </div>
       <div className="player-caption">
         <div className="player-title">
-          <strong className="version-context" title={display + ' · Version ' + selected.number} aria-live="polite">
-            {hasVariations && <span className="ellipsis">{display}</span>}
+          <strong className="version-context" title={'Version ' + selected.number + (selected.title && ' · ' + selected.title)} aria-live="polite">
             <span>
-              {hasVariations ? ' · ' : ''}
-              {compact && hasVariations ? 'v' : 'Version '}
+              {compact && selected.title ? 'V' : 'Version '}
               {selected.number}
             </span>
+            {selected.title && <span className="ellipsis">{'· ' + selected.title}</span>}
           </strong>
-          <span className="muted ellipsis" title={selected.name || selected.message}>
-            {selected.name || selected.message}
+          <span className="muted ellipsis" title={summary}>
+            {summary}
           </span>
         </div>
         {here ? (
@@ -477,20 +426,25 @@ export function VersionsPanel({
       {head}
       {history(
         <ScrollPages
-          key={JSON.stringify([variation, historyReset, q])}
+          key={listKey}
           label="versions"
-          height={hasVariations ? null : listHeight}
+          height={mixed ? null : listHeight}
           query={q}
-          first={q || !firstPage ? undefined : linked ? { ...firstPage, items: [linked, ...firstPage.items] } : firstPage}
-          load={async (before, signal) => {
-            const page = await blitframe.listVersions(projectId, variation, signal, { before, q });
-            return linked ? { ...page, items: page.items.filter((v) => v.id !== linked.id) } : page;
+          first={first}
+          load={async (before) => {
+            const below = matches.filter((v) => v.number < Number(before ?? Infinity) && v !== pinned);
+            const items = below.slice(0, MORE);
+            return { items, next: below.length > MORE ? String(items[MORE - 1].number) : null };
           }}
         >
           {(items) =>
             items.map((v) => {
-              const isHere = v.id === hereId;
-              const fresh = v.id === versions?.[0]?.id && hereNumber !== null && v.number > hereNumber;
+              const comp = hereOf(v);
+              const isHere = v.id === comp?.versionId;
+              const replaceName = comp?.comp.name ?? null;
+              const newest = newestOf.get(v.variation) === v.id;
+              const openNumber = newest ? hereNumberOf(v) : null;
+              const fresh = openNumber !== null && v.number > openNumber;
               const r = renders.videoOf(v.id);
               const poster = renders.posterOf(v);
               const busyRender = renders.starting(v.id) || r?.status === 'queued' || r?.status === 'rendering';
@@ -516,13 +470,13 @@ export function VersionsPanel({
                     </span>
                     <span className="v-text">
                       <span className="v-title">
-                        <strong>v{v.number}</strong>
-                        {isHere && <span className="v-tag here">In After Effects</span>}
-                        {!isHere && v.id === originalHead && (
-                          <span className="v-tag" title="Also the latest version of Original">
-                            Original
+                        <strong>V{v.number}</strong>
+                        {v.title && (
+                          <span className="v-name ellipsis" title={v.title}>
+                            {v.title}
                           </span>
                         )}
+                        {isHere && <span className="v-tag here">In After Effects</span>}
                         {fresh && <span className="v-tag fresh">New</span>}
                       </span>
                       <span
@@ -530,7 +484,7 @@ export function VersionsPanel({
                         title={problem ? v.problems.join('\n') : v.name || v.message}
                       >
                         <span title={new Date(v.createdAt).toLocaleString()}>{ago(Date.parse(v.createdAt))}</span>
-                        {' · ' + (problem || v.name || v.message)}
+                        {['', fromLabel(v), problem || v.name || v.message].filter((part, i) => !i || part).join(' · ')}
                       </span>
                     </span>
                   </button>
@@ -617,7 +571,7 @@ export function VersionsPanel({
                               : 'Render video'}
                         </button>
                         {(onRestore || onCopy) && <hr />}
-                        {onRestore && v.id !== versions?.[0]?.id && (
+                        {onRestore && !newest && (
                           <button
                             role="menuitem"
                             title={'Add a new version with the files of version ' + v.number}
@@ -650,6 +604,14 @@ export function VersionsPanel({
             })
           }
         </ScrollPages>,
+      )}
+      {incomplete && (
+        <p className="versions-incomplete muted" role="alert">
+          Some versions couldn’t load.{' '}
+          <button className="link" onClick={onRetry}>
+            Retry
+          </button>
+        </p>
       )}
     </div>
   );

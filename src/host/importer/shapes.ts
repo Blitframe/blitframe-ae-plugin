@@ -1,6 +1,6 @@
 import type { AeProperty, ImportLogger, Lottie } from './types';
 import { applyPathProperty, applyProperty, applyTransform } from './properties';
-import { fmtValue, isSeparatedProp, wrapLottieExpression } from './utils';
+import { fmtValue, isSeparatedProp, setExpression } from './utils';
 
 // Shape layers. Each Lottie shape type ("ty") has its own builder. Lottie's `it[]` order matches AE's shape group order, so iterating
 // forward and appending with addProperty gives the right stacking.
@@ -10,12 +10,64 @@ function applyShapeBlendMode(bm: number | undefined, logger: ImportLogger | null
   if (logger) logger.log('      [!] Shape blend mode ' + bm + " not applied (Lottie enum does not match AE's shape dropdown)");
 }
 
+interface ModifierDef {
+  matchName: string;
+  props: Record<string, string>;
+}
+
+const SHAPE_MODIFIERS: Record<string, ModifierDef> = {
+  rd: { matchName: 'ADBE Vector Filter - RC', props: { r: 'ADBE Vector RoundCorner Radius' } },
+  rp: {
+    matchName: 'ADBE Vector Filter - Repeater',
+    props: { c: 'ADBE Vector Repeater Copies', o: 'ADBE Vector Repeater Offset', m: 'ADBE Vector Repeater Order' },
+  },
+  mm: { matchName: 'ADBE Vector Filter - Merge', props: { mm: 'ADBE Vector Merge Type' } },
+  op: {
+    matchName: 'ADBE Vector Filter - Offset',
+    props: { a: 'ADBE Vector Offset Amount', lj: 'ADBE Vector Offset Line Join', ml: 'ADBE Vector Offset Miter Limit' },
+  },
+  pb: { matchName: 'ADBE Vector Filter - PB', props: { a: 'ADBE Vector PuckerBloat Amount' } },
+  zz: {
+    matchName: 'ADBE Vector Filter - Zigzag',
+    props: { s: 'ADBE Vector Zigzag Size', r: 'ADBE Vector Zigzag Detail', pt: 'ADBE Vector Zigzag Points' },
+  },
+  tw: { matchName: 'ADBE Vector Filter - Twist', props: { a: 'ADBE Vector Twist Angle', c: 'ADBE Vector Twist Center' } },
+};
+
+const REPEATER_TRANSFORM: Record<string, string> = {
+  a: 'ADBE Vector Repeater Anchor',
+  p: 'ADBE Vector Repeater Position',
+  s: 'ADBE Vector Repeater Scale',
+  r: 'ADBE Vector Repeater Rotation',
+  so: 'ADBE Vector Repeater Opacity 1',
+  eo: 'ADBE Vector Repeater Opacity 2',
+};
+
+function setModifierProps(group: AeProperty, data: Lottie, props: Record<string, string>, frameRate: number, logger: ImportLogger | null): void {
+  for (var key in props) {
+    if (!props.hasOwnProperty(key) || data[key] === undefined) continue;
+    setShapeProp(group, props[key], typeof data[key] === 'number' ? { a: 0, k: data[key] } : data[key], frameRate, logger);
+  }
+}
+
+function addShapeModifier(targetGroup: AeProperty, shapeItem: Lottie, index: number, frameRate: number, logger: ImportLogger | null): void {
+  var def = SHAPE_MODIFIERS[shapeItem.ty];
+  var modifier = targetGroup.addProperty(def.matchName);
+  if (shapeItem.nm) modifier.name = shapeItem.nm;
+  setModifierProps(modifier, shapeItem, def.props, frameRate, logger);
+  if (shapeItem.ty === 'rp' && shapeItem.tr) {
+    setModifierProps(modifier.property('ADBE Vector Repeater Transform'), shapeItem.tr, REPEATER_TRANSFORM, frameRate, logger);
+  }
+  modifier.enabled = false;
+  if (logger) logger.log("    [Warn] '" + (shapeItem.nm || shapeItem.ty + ' ' + index) + "' is not rendered by Blitframe; imported switched off");
+}
+
 export function buildShapes(targetGroup: AeProperty, shapes: Lottie[], frameRate: number, logger: ImportLogger | null): void {
   if (!shapes) return;
 
   for (var i = 0; i < shapes.length; i++) {
     var shapeItem = shapes[i];
-    if (shapeItem.hd === true) continue;
+    var before = targetGroup.numProperties;
 
     switch (shapeItem.ty) {
       case 'gr':
@@ -34,7 +86,13 @@ export function buildShapes(targetGroup: AeProperty, shapes: Lottie[], frameRate
         addShapePolystar(targetGroup, shapeItem, i, frameRate, logger);
         break;
       case 'rd':
-        addShapeRoundCorners(targetGroup, shapeItem, i, frameRate, logger);
+      case 'rp':
+      case 'mm':
+      case 'op':
+      case 'pb':
+      case 'zz':
+      case 'tw':
+        addShapeModifier(targetGroup, shapeItem, i, frameRate, logger);
         break;
       case 'fl':
         addShapeFill(targetGroup, shapeItem, frameRate, logger);
@@ -56,6 +114,10 @@ export function buildShapes(targetGroup: AeProperty, shapes: Lottie[], frameRate
         break;
       default:
         if (logger) logger.log('    [Shape] Unsupported type: ' + shapeItem.ty);
+    }
+
+    if (shapeItem.hd === true && targetGroup.numProperties > before) {
+      targetGroup.property(targetGroup.numProperties).enabled = false;
     }
   }
 }
@@ -138,14 +200,6 @@ function addShapePolystar(targetGroup: AeProperty, shapeItem: Lottie, index: num
   }
 }
 
-function addShapeRoundCorners(targetGroup: AeProperty, shapeItem: Lottie, index: number, frameRate: number, logger: ImportLogger | null): void {
-  var rc = targetGroup.addProperty('ADBE Vector Filter - RC');
-  rc.name = shapeItem.nm || 'Round Corners ' + index;
-  if (logger) logger.log('    [RoundCorners] ' + rc.name);
-
-  if (shapeItem.r) applyProperty(rc.property('ADBE Vector RoundCorner Radius'), shapeItem.r, frameRate, logger);
-}
-
 function addShapeTrim(targetGroup: AeProperty, shapeItem: Lottie, index: number, frameRate: number, logger: ImportLogger | null): void {
   var trim = targetGroup.addProperty('ADBE Vector Filter - Trim');
   trim.name = shapeItem.nm || 'Trim Paths ' + index;
@@ -217,7 +271,7 @@ export function setShapeProp(shapeGroup: AeProperty, matchName: string, lottiePr
     }
     if (typeof lottieProp.x === 'string') {
       try {
-        prop.expression = wrapLottieExpression(lottieProp.x);
+        setExpression(prop, lottieProp);
       } catch (e3) {
         if (logger) logger.log('      [Warn] Expression failed: ' + e3.toString());
       }
@@ -642,7 +696,7 @@ export function applyStrokeDashes(strokeProp: AeProperty, dashData: Lottie[], fr
     } else if (entry.n === 'd' || entry.n === 'g') {
       counts[entry.n]++;
       if (counts[entry.n] > MAX_DASH_PAIRS) {
-        if (logger) logger.log("    [Stroke] '" + entry.n + "' slot " + counts[entry.n] + " exceeds AE's " + MAX_DASH_PAIRS + ' pairs, skipped');
+        if (logger) logger.log("    [Warn] Stroke '" + entry.n + "' slot " + counts[entry.n] + " exceeds AE's " + MAX_DASH_PAIRS + ' pairs, skipped');
         continue;
       }
       matchName = (entry.n === 'd' ? 'ADBE Vector Stroke Dash ' : 'ADBE Vector Stroke Gap ') + counts[entry.n];
@@ -653,7 +707,7 @@ export function applyStrokeDashes(strokeProp: AeProperty, dashData: Lottie[], fr
       var dashProp = dashesGroup.addProperty(matchName);
       if (entry.v) applyProperty(dashProp, entry.v, frameRate, logger);
     } catch (e) {
-      if (logger) logger.log("    [Stroke] Dash '" + entry.n + "' (" + matchName + ') failed: ' + e.toString());
+      if (logger) logger.log("    [Warn] Stroke dash '" + entry.n + "' (" + matchName + ') failed: ' + e.toString());
     }
   }
 }
@@ -663,7 +717,7 @@ export function applyStrokeDashes(strokeProp: AeProperty, dashData: Lottie[], fr
 export function addShapeTransform(targetGroup: AeProperty, shapeItem: Lottie, frameRate: number, logger: ImportLogger | null): void {
   var container = targetGroup.propertyGroup(1);
   if (!container || container.matchName !== 'ADBE Vector Group') {
-    if (logger) logger.log('    [Transform] Could not locate parent group');
+    if (logger) logger.log('    [Warn] Shape transform without a parent group skipped');
     return;
   }
   var transformGroup = container.property('ADBE Vector Transform Group');

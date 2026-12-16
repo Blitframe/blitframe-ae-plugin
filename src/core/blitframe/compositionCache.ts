@@ -74,6 +74,7 @@ export class CompositionCache {
       return {
         file,
         hit,
+        version,
         close: async () => {
           try {
             if (!signal.aborted && (await this.digest(file)) !== hash) await this.remember(file);

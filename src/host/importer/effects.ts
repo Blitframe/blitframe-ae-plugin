@@ -4,6 +4,33 @@ import { applyProperty } from './properties';
 // Effects are layerData.ef[]: ty (0 slider, 1 angle, 2 colour, 5 group, 6 no value, ...), nm, mn (match name) and ef[] (parameters).
 // They are After Effects effects serialised by match name, so they are added back by match name.
 
+const ENGINE_EFFECTS: Record<string, boolean> = {
+  'ADBE Fill': true,
+  'ADBE Gaussian Blur': true,
+  'ADBE Gaussian Blur 2': true,
+  'ADBE Box Blur2': true,
+  'ADBE Ramp': true,
+  'ADBE Drop Shadow': true,
+  'ADBE Linear Wipe': true,
+  'ADBE Venetian Blinds': true,
+  'ADBE Glo2': true,
+  'ADBE Corner Pin': true,
+  'CC Power Pin': true,
+  'CC Cylinder': true,
+  'ADBE Mirror': true,
+  'ADBE Geometry2': true,
+  'ADBE Tint': true,
+  'ADBE 4ColorGradient': true,
+  'ADBE HUE SATURATION': true,
+  'ADBE Color Balance (HLS)': true,
+  'ADBE Simple Choker': true,
+  'CC Light Sweep': true,
+  'CC Radial Blur': true,
+  'CC Light Rays': true,
+};
+
+const ENGINE_LAYER_STYLES: { [key: number]: boolean } = { 0: true, 1: true, 3: true, 7: true };
+
 export function applyEffects(aeLayer: AeLayer, lottieEffects: Lottie[], frameRate: number, logger: ImportLogger | null): void {
   if (!lottieEffects || lottieEffects.length === 0) return;
   if (logger) logger.log('  [Effects] ' + lottieEffects.length + ' effect(s) on ' + aeLayer.name);
@@ -16,20 +43,20 @@ export function applyEffects(aeLayer: AeLayer, lottieEffects: Lottie[], frameRat
     try {
       addEffect(effectsGroup, effData, frameRate, logger);
     } catch (e) {
-      if (logger) logger.log('    [Effect] Failed to add ' + (effData.nm || effData.mn) + ': ' + e.toString());
+      if (logger) logger.log('    [Warn] Effect failed: ' + (effData.nm || effData.mn) + ': ' + e.toString());
     }
   }
 }
 
 function addEffect(effectsGroup: AeProperty, effData: Lottie, frameRate: number, logger: ImportLogger | null): void {
   if (!effData.mn) {
-    if (logger) logger.log('    [Effect] Missing match name, skipping');
+    if (logger) logger.log('    [Warn] Effect without a match name skipped: ' + effData.nm);
     return;
   }
 
   var effect = effectsGroup.addProperty(effData.mn);
   if (!effect) {
-    if (logger) logger.log('    [Effect] addProperty failed for ' + effData.mn);
+    if (logger) logger.log('    [Warn] Effect could not be added: ' + effData.mn);
     return;
   }
 
@@ -42,6 +69,11 @@ function addEffect(effectsGroup: AeProperty, effData: Lottie, frameRate: number,
 
   if (effData.ef && effData.ef.length > 0) {
     applyEffectParams(effect, effData.ef, frameRate, logger);
+  }
+
+  if (ENGINE_EFFECTS[effData.mn] !== true) {
+    effect.enabled = false;
+    if (logger) logger.log('    [Warn] Effect ' + (effData.nm || effData.mn) + ' is not rendered by Blitframe; imported switched off');
   }
 }
 
@@ -149,10 +181,17 @@ const LAYER_STYLE_DEFS: { [key: number]: LayerStyleDef } = {
   },
 };
 
+const DESELECT_ALL = 2004;
+
 export interface PendingLayerStyles {
   aeLayer: AeLayer;
   styles: Lottie[];
   frameRate: number;
+}
+
+function isLayerStyleOn(aeLayer: AeLayer, def: LayerStyleDef): boolean {
+  var group = aeLayer.property('ADBE Layer Styles').property(def.group + '/enabled');
+  return !!group && group.enabled;
 }
 
 export function addLayerStyles(pending: PendingLayerStyles[], logger: ImportLogger): void {
@@ -174,6 +213,11 @@ export function addLayerStyles(pending: PendingLayerStyles[], logger: ImportLogg
       if (!def) continue;
       try {
         app.executeCommand(def.cmd);
+        if (!isLayerStyleOn(aeLayer, def)) {
+          app.executeCommand(DESELECT_ALL);
+          aeLayer.selected = true;
+          app.executeCommand(def.cmd);
+        }
       } catch (e) {
         logger.log('    [Warn] Could not add layer style ' + def.group + ': ' + e.toString());
       }
@@ -228,6 +272,11 @@ function setStylesOf(aeLayer: AeLayer, layerStyles: Lottie[], frameRate: number,
       }
     }
 
+    if (ENGINE_LAYER_STYLES[styleData.ty] !== true) {
+      group.enabled = false;
+      logger.log('      [Warn] Layer style ' + styleName + ' is not rendered by Blitframe; imported switched off');
+    }
+
     if (styleData.ty === 8 && styleData.gf) {
       logger.log('      [Warn] Gradient Overlay colors cannot be set by script, left at default');
     }
@@ -273,7 +322,7 @@ function applyEffectParams(effect: AeProperty, params: Lottie[], frameRate: numb
       }
     }
     if (!aeParam) {
-      if (logger) logger.log('      [Param] ' + (param.nm || param.mn || '#' + (i + 1)) + ' unresolved, skipped');
+      if (logger) logger.log('      [Warn] Effect parameter ' + (param.nm || param.mn || '#' + (i + 1)) + ' not found on ' + effect.name);
       continue;
     }
 
@@ -281,7 +330,7 @@ function applyEffectParams(effect: AeProperty, params: Lottie[], frameRate: numb
       try {
         applyProperty(aeParam, param.v, frameRate, logger);
       } catch (e) {
-        if (logger) logger.log('      [Param] ' + (param.nm || param.mn) + ' failed: ' + e.toString());
+        if (logger) logger.log('      [Warn] Effect parameter ' + (param.nm || param.mn) + ' failed: ' + e.toString());
       }
     }
   }

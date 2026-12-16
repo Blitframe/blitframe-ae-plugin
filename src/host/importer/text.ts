@@ -1,15 +1,7 @@
 import type { AeLayer, AeProperty, ImportLogger, Lottie } from './types';
+import { applyLottieEasing } from './easing';
 import { applyProperty } from './properties';
-import {
-  easeScalar,
-  isLinearEaseLottie,
-  keyIndexAtTime,
-  mapJustification,
-  normalizeValueDimensions,
-  temporalEaseCount,
-  validFrameRate,
-  wrapLottieExpression,
-} from './utils';
+import { keyIndexAtTime, mapJustification, normalizeValueDimensions, separateCoincidentKeys, setExpression, validFrameRate } from './utils';
 
 interface FontIndex {
   names: Record<string, string>;
@@ -161,17 +153,17 @@ export function addTextLayer(comp: CompItem, layerData: Lottie, logger: ImportLo
       if (firstKf.s) {
         textDocData = firstKf.s;
       } else if (logger) {
-        logger.log("    [Error] Text keyframe 's' property missing.");
+        logger.log("    [ERROR] Text keyframe 's' property missing.");
       }
     } else if (logger) {
-      logger.log("    [Error] Text properties 'k' array missing or empty.");
+      logger.log("    [ERROR] Text properties 'k' array missing or empty.");
     }
   } else if (logger) {
-    logger.log("    [Error] Text data 't.d' missing.");
+    logger.log("    [ERROR] Text data 't.d' missing.");
   }
 
   if (!textDocData) {
-    if (logger) logger.log('    [Error] Parsing failed. Creating fallback text layer.');
+    if (logger) logger.log('    [ERROR] Parsing failed. Creating fallback text layer.');
     return comp.layers.addText('Text Error');
   }
 
@@ -187,8 +179,24 @@ export function addTextLayer(comp: CompItem, layerData: Lottie, logger: ImportLo
   }
 
   var textProp = aeLayer.property('Source Text') as AeProperty;
-  var textDocument = textProp.value;
+  textProp.setValue(fillTextDocument(textProp.value, textDocData, textString, logger));
 
+  return aeLayer;
+}
+
+export function applyTextKeyframes(aeLayer: AeLayer, keys: Lottie[], frameRate: number, logger: ImportLogger | null): void {
+  var textProp = aeLayer.property('Source Text') as AeProperty;
+  for (var i = 0; i < keys.length; i++) {
+    if (!keys[i].s || keys[i].t === undefined) continue;
+    try {
+      textProp.setValueAtTime(keys[i].t / frameRate, fillTextDocument(textProp.value, keys[i].s, keys[i].s.t || '', logger));
+    } catch (e) {
+      if (logger) logger.log('    [Warn] Text keyframe at frame ' + keys[i].t + ': ' + e.toString());
+    }
+  }
+}
+
+function fillTextDocument(textDocument: Lottie, textDocData: Lottie, textString: string, logger: ImportLogger | null): Lottie {
   textDocument.text = textString;
 
   if (textDocData.f) {
@@ -292,9 +300,7 @@ export function addTextLayer(comp: CompItem, layerData: Lottie, logger: ImportLo
     }
   }
 
-  textProp.setValue(textDocument);
-
-  return aeLayer;
+  return textDocument;
 }
 
 // Text animators: the animator, then its style properties (Position first: an animator needs a valid position before selector
@@ -346,11 +352,13 @@ export function buildTextAnimators(aeLayer: AeLayer, animators: Lottie[], frameR
       if (selectors[s].x === undefined) hasRange = true;
     }
     if (hasRange) initRangeSelectorToDefaults(animator, logger);
+    var ranges = 0;
     for (s = 0; s < selectors.length; s++) {
       if (selectors[s].x !== undefined) {
         buildExpressionSelector(animator, selectors[s], logger);
       } else {
-        buildRangeSelector(animator, selectors[s], frameRate, logger);
+        buildRangeSelector(animator, selectors[s], ranges === 0, frameRate, logger);
+        ranges++;
       }
     }
   }
@@ -408,7 +416,7 @@ function setAnimatorPositionValue(posProp: AeProperty, lottieProp: Lottie, frame
   var expectedDims = 3;
 
   if (isAnimated) {
-    var keyframes = lottieProp.k;
+    var keyframes = separateCoincidentKeys(lottieProp.k);
     for (var i = 0; i < keyframes.length; i++) {
       var kf = keyframes[i];
       if (kf.t === undefined || kf.s === undefined) continue;
@@ -430,9 +438,8 @@ function setAnimatorPositionValue(posProp: AeProperty, lottieProp: Lottie, frame
           // neither flag is readable: treat as not spatial
         }
       }
-      var keyIndex;
       if (isSpatial) {
-        keyIndex = keyIndexAtTime(posProp, time);
+        var keyIndex = keyIndexAtTime(posProp, time);
         if (keyIndex > 0) {
           var outTan = kf.to ? kf.to : [0, 0, 0];
           var inTan = [0, 0, 0];
@@ -450,51 +457,8 @@ function setAnimatorPositionValue(posProp: AeProperty, lottieProp: Lottie, frame
           }
         }
       }
-
-      var easeOutData = kf.o;
-      var easeInData = i > 0 ? keyframes[i - 1].i : null;
-      if (easeOutData || easeInData) {
-        var isLinear = isLinearEaseLottie(easeOutData, easeInData);
-        keyIndex = keyIndexAtTime(posProp, time);
-        if (keyIndex > 0) {
-          try {
-            if (isLinear && typeof posProp.setInterpolationTypeAtKey === 'function') {
-              posProp.setInterpolationTypeAtKey(keyIndex, KeyframeInterpolationType.LINEAR, KeyframeInterpolationType.LINEAR);
-            } else if (!isLinear) {
-              var easeCount = temporalEaseCount(posProp, keyIndex, 3);
-              var speed = 0;
-              var outEaseArr = [];
-              var inEaseArr = [];
-              var outInf = 0.1;
-              if (easeOutData) {
-                var oObj = Array.isArray(easeOutData) ? easeOutData[0] : easeOutData;
-                if (!oObj && easeOutData.x !== undefined) oObj = easeOutData;
-                if (oObj && oObj.x !== undefined) outInf = easeScalar(oObj.x) * 100;
-                if (outInf <= 0.1) outInf = 0.1;
-                if (outInf > 100) outInf = 100;
-              }
-              var inInf = 0.1;
-              if (easeInData) {
-                var iObj = Array.isArray(easeInData) ? easeInData[0] : easeInData;
-                if (!iObj && easeInData.x !== undefined) iObj = easeInData;
-                if (iObj && iObj.x !== undefined) inInf = (1 - easeScalar(iObj.x)) * 100;
-                if (inInf <= 0.1) inInf = 0.1;
-                if (inInf > 100) inInf = 100;
-              }
-              for (var d = 0; d < easeCount; d++) {
-                outEaseArr.push(new KeyframeEase(speed, outInf));
-                inEaseArr.push(new KeyframeEase(speed, inInf));
-              }
-              if (outEaseArr.length && typeof posProp.setTemporalEaseAtKey === 'function') {
-                posProp.setTemporalEaseAtKey(keyIndex, inEaseArr, outEaseArr);
-              }
-            }
-          } catch (e4) {
-            if (logger) logger.log('    [Warn] Animator ease @' + time + ': ' + e4.toString());
-          }
-        }
-      }
     }
+    applyLottieEasing(posProp, keyframes, frameRate, expectedDims, 0, logger);
   } else {
     var raw = lottieProp.k;
     var staticVal = normalizeValueDimensions(Array.isArray(raw) ? raw : [raw, raw, raw], expectedDims);
@@ -541,10 +505,10 @@ function initRangeSelectorToDefaults(animator: AeProperty, logger: ImportLogger 
   }
 }
 
-function buildRangeSelector(animator: AeProperty, selData: Lottie, frameRate: number, logger: ImportLogger | null): void {
+function buildRangeSelector(animator: AeProperty, selData: Lottie, useExisting: boolean, frameRate: number, logger: ImportLogger | null): void {
   var selectorGroup = animator.property('ADBE Text Selectors');
   var rangeSelector = null;
-  if (selectorGroup.numProperties > 0) {
+  if (useExisting && selectorGroup.numProperties > 0) {
     rangeSelector = selectorGroup.property(1);
   } else {
     rangeSelector = selectorGroup.addProperty('ADBE Text Selector');
@@ -626,7 +590,7 @@ function buildExpressionSelector(animator: AeProperty, selData: Lottie, logger: 
   }
 
   try {
-    exprSelector.property('ADBE Text Expressible Amount').expression = wrapLottieExpression(selData.x);
+    setExpression(exprSelector.property('ADBE Text Expressible Amount'), selData);
     if (logger) logger.log('    [Selector] Expression selector applied.');
   } catch (e2) {
     if (logger) logger.log('    [Warn] Expr amount: ' + e2.toString());

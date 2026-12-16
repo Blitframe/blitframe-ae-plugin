@@ -20,7 +20,20 @@ export interface GradientSeed {
   animation?: { ticksPerSecond: number; record: string; header: string; settings: string };
 }
 
+export interface GradientLayerSource {
+  shapes: Lottie[];
+  st: number;
+}
+
+export interface GradientSeedLayers {
+  comp: CompItem;
+  layers: AVLayer[];
+  items: _ItemClasses[];
+}
+
 var intermediateCounter = 0;
+const FIRST_SEED_LAYER_ID = 4096;
+const AFTER_LAYERS = '<DLay>';
 
 function gradientXmlEscape(value: unknown): string {
   return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -202,7 +215,7 @@ function animatedGradientRecord(g: Lottie, template: GradientSeed, frameRate: nu
   );
 }
 
-function buildGradientProject(shapes: Lottie[], template: GradientSeed, frameRate: number, startFrame: number): string {
+function buildGradientContents(shapes: Lottie[], template: GradientSeed, frameRate: number, startFrame: number): string {
   frameRate = validFrameRate(frameRate, 30);
   startFrame = startFrame || 0;
   function paint(item: Lottie, path: string): string {
@@ -218,9 +231,6 @@ function buildGradientProject(shapes: Lottie[], template: GradientSeed, frameRat
     var body = '';
     for (var i = 0; i < items.length; i++) {
       var item = items[i];
-      if (item.hd === true) {
-        continue;
-      }
       var path = parentPath + '_' + i;
       if (item.ty === 'gr') {
         body += template.groupPrefix.replace('@@NAME@@', gradientSeedName(path)) + contents(item.it || [], path) + template.groupSuffix;
@@ -230,7 +240,14 @@ function buildGradientProject(shapes: Lottie[], template: GradientSeed, frameRat
     }
     return template.contentsPrefix + body + template.contentsSuffix;
   }
-  return template.prefix + contents(shapes, 'root') + template.suffix;
+  return contents(shapes, 'root');
+}
+
+function buildGradientLayer(contents: string, template: GradientSeed, index: number): string {
+  var head = template.prefix.slice(template.prefix.lastIndexOf('<Layr>'));
+  head = head.replace(/<ldta bdata="[0-9a-f]{8}/, '<ldta bdata="' + gradientHex32(FIRST_SEED_LAYER_ID + index));
+  head = head.replace(/<string>[^<]*<\/string>/, '<string>' + gradientSeedName('layer_' + index) + '</string>');
+  return head + contents + template.suffix.slice(0, template.suffix.indexOf(AFTER_LAYERS));
 }
 
 function configureGradientKeys(property: AeProperty, g: Lottie): void {
@@ -301,9 +318,6 @@ function populateGradientShapes(target: AeProperty, items: Lottie[], frameRate: 
   var order = 0;
   for (var i = 0; i < items.length; i++) {
     var item = items[i];
-    if (item.hd === true) {
-      continue;
-    }
     var path = parentPath + '_' + i;
     if (item.ty === 'tr') {
       addShapeTransform(target, item, frameRate, logger);
@@ -323,6 +337,9 @@ function populateGradientShapes(target: AeProperty, items: Lottie[], frameRate: 
         configureSeedGradient(seeded, item, frameRate, logger);
       }
       target.property(order).name = item.nm || item.ty + ' ' + (i + 1);
+      if (item.hd === true) {
+        target.property(order).enabled = false;
+      }
     } else {
       var before = target.numProperties;
       buildShapes(target, [item], frameRate, logger);
@@ -338,23 +355,24 @@ function populateGradientShapes(target: AeProperty, items: Lottie[], frameRate: 
   }
 }
 
-export function importShapeLayerViaGradientProject(
-  comp: CompItem,
-  layerData: Lottie,
-  frameRate: number,
-  logger: ImportLogger | null,
-  template: GradientSeed,
-): Layer {
-  var xml = buildGradientProject(layerData.shapes || [], template, frameRate, layerData.st || 0);
+export function gradientLayerContents(source: GradientLayerSource, template: GradientSeed, frameRate: number): string {
+  return buildGradientContents(source.shapes || [], template, frameRate, source.st || 0);
+}
+
+export function importGradientSeedLayers(contents: string[], template: GradientSeed): GradientSeedLayers {
   var file = new File(Folder.temp.fsName + '/blitframe-gradient-' + new Date().getTime() + '-' + ++intermediateCounter + '.aepx');
   file.encoding = 'UTF-8';
   if (!file.open('w')) {
     throw new Error('Cannot create native gradient intermediate');
   }
-  file.write(xml);
+  file.write(template.prefix.slice(0, template.prefix.lastIndexOf('<Layr>')));
+  for (var c = 0; c < contents.length; c++) {
+    file.write(buildGradientLayer(contents[c], template, c));
+  }
+  file.write(template.suffix.slice(template.suffix.indexOf(AFTER_LAYERS)));
   file.close();
   var before = projectItemIds();
-  var resultId: number | null = null;
+  var items: _ItemClasses[] = [];
   var success = false;
   try {
     app.endUndoGroup();
@@ -363,49 +381,75 @@ export function importShapeLayerViaGradientProject(
     } finally {
       app.beginUndoGroup('Import Blitframe project');
     }
-    var items = newProjectItems(before);
+    items = newProjectItems(before);
     var comps: CompItem[] = [];
     for (var i = 0; i < items.length; i++) {
       if (items[i] instanceof CompItem) {
         comps.push(items[i] as CompItem);
       }
     }
-    if (comps.length !== 1 || comps[0].numLayers !== 1) {
-      throw new Error('Native gradient seed must contain one comp and one shape layer');
+    if (comps.length !== 1 || comps[0].numLayers !== contents.length) {
+      throw new Error('Native gradient seed must contain one comp and ' + contents.length + ' shape layer(s)');
     }
-    var seedComp = comps[0];
-    seedComp.width = comp.width;
-    seedComp.height = comp.height;
-    seedComp.frameRate = frameRate;
-    seedComp.duration = comp.duration;
-    var seedLayer = seedComp.layer(1) as AVLayer;
-    seedLayer.startTime = (layerData.st || 0) / frameRate;
-    populateGradientShapes(seedLayer.property('ADBE Root Vectors Group'), layerData.shapes || [], frameRate, logger, 'root');
-    seedLayer.transform.anchorPoint.setValue([0, 0]);
-    seedLayer.transform.position.setValue([0, 0]);
-    seedLayer.outPoint = comp.duration;
-    var layerIds: { [key: number]: boolean } = {};
-    for (var j = 1; j <= comp.numLayers; j++) {
-      layerIds[comp.layer(j).id] = true;
-    }
-    seedLayer.copyToComp(comp);
-    for (var k = 1; k <= comp.numLayers; k++) {
-      if (!layerIds[comp.layer(k).id]) {
-        if (resultId !== null) {
-          throw new Error('Native gradient copy created multiple layers');
-        }
-        resultId = comp.layer(k).id;
+    var layers: AVLayer[] = [];
+    for (var n = 0; n < contents.length; n++) {
+      var layer = comps[0].layer(n + 1) as AVLayer;
+      if (layer.name !== gradientSeedName('layer_' + n)) {
+        throw new Error('Native gradient seed layers are out of order');
       }
+      layers.push(layer);
     }
-    success = resultId !== null;
+    success = true;
+    return { comp: comps[0], layers: layers, items: items };
   } finally {
-    removeProjectItems(newProjectItems(before));
+    if (!success) {
+      removeProjectItems(newProjectItems(before));
+    }
     if (file.exists) {
       file.remove();
     }
   }
+}
+
+export function removeGradientSeedLayers(seeds: GradientSeedLayers): void {
+  removeProjectItems(seeds.items);
+}
+
+export function copyGradientLayer(
+  comp: CompItem,
+  source: GradientLayerSource,
+  seeds: GradientSeedLayers,
+  index: number,
+  frameRate: number,
+  logger: ImportLogger | null,
+): Layer {
+  var seedComp = seeds.comp;
+  var seedLayer = seeds.layers[index];
+  var resultId: number | null = null;
+  seedComp.width = comp.width;
+  seedComp.height = comp.height;
+  seedComp.frameRate = frameRate;
+  seedComp.duration = comp.duration;
+  seedLayer.startTime = (source.st || 0) / frameRate;
+  populateGradientShapes(seedLayer.property('ADBE Root Vectors Group'), source.shapes || [], frameRate, logger, 'root');
+  seedLayer.transform.anchorPoint.setValue([0, 0]);
+  seedLayer.transform.position.setValue([0, 0]);
+  seedLayer.outPoint = comp.duration;
+  var layerIds: { [key: number]: boolean } = {};
+  for (var j = 1; j <= comp.numLayers; j++) {
+    layerIds[comp.layer(j).id] = true;
+  }
+  seedLayer.copyToComp(comp);
+  for (var k = 1; k <= comp.numLayers; k++) {
+    if (!layerIds[comp.layer(k).id]) {
+      if (resultId !== null) {
+        throw new Error('Native gradient copy created multiple layers');
+      }
+      resultId = comp.layer(k).id;
+    }
+  }
   for (var n = 1; n <= comp.numLayers; n++) {
-    if (success && comp.layer(n).id === resultId) {
+    if (resultId !== null && comp.layer(n).id === resultId) {
       return comp.layer(n);
     }
   }

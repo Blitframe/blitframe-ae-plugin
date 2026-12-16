@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { TurnResults, mergeBatch } from '../../src/panel/blitframe/turnResults';
+import type { ListedVersion } from '../../src/core/blitframe/versions';
+import { draftsIn, fromLabel, mergeBatch, split, TurnResults, variationTitle, versionRows } from '../../src/panel/blitframe/turnResults';
 
 const ad = { projectId: 'p1', name: 'Sale', variation: 'sunset' };
 const batch = {
@@ -7,18 +8,61 @@ const batch = {
   projectId: 'p1',
   sourceVersionId: 'source',
   status: 'finished',
-  total: 3,
+  total: 4,
   failed: 1,
   variations: [
     { name: 'blue', status: 'succeeded', headVersionId: 'v4' },
     { name: 'red', status: 'failed', headVersionId: null },
     { name: 'green', status: 'succeeded', headVersionId: 'v5' },
+    { name: 'same', status: 'succeeded', headVersionId: 'source' },
   ],
 };
+const listed = (number: number, variation: string, parent: number | null): ListedVersion => ({
+  id: 'v' + number,
+  projectId: 'p1',
+  parentVersionId: parent === null ? null : 'v' + parent,
+  number,
+  message: 'm' + number,
+  createdAt: '2026-12-16T08:00:00Z',
+  composition: null,
+  renderable: true,
+  problems: [],
+  warnings: [],
+  name: null,
+  variation,
+});
+const all = [
+  listed(8, 'v1-9x16', 1),
+  listed(7, 'v1-1x1', 1),
+  listed(6, 'v2-9x16', 4),
+  listed(5, 'v2-1x1', 3),
+  listed(4, 'v2-9x16', 2),
+  listed(3, 'v2-1x1', 2),
+  listed(2, 'main', 1),
+  listed(1, 'main', null),
+];
+const find = (id: string) => all.find((v) => v.id === id);
+const saved = {
+  role: 'results' as const,
+  variations: [
+    { name: 'v2-1x1', headVersionId: 'v5' },
+    { name: 'v2-9x16', headVersionId: 'v6' },
+    { name: 'v1-1x1', headVersionId: 'v7' },
+    { name: 'v1-9x16', headVersionId: 'v8' },
+  ],
+  versions: [
+    { id: 'v3', number: 3, message: '', variation: 'v2-1x1' },
+    { id: 'v4', number: 4, message: '', variation: 'v2-9x16' },
+  ],
+  pending: [],
+  failed: 0,
+};
+
 describe('chat results', () => {
-  it('keeps all the versions in one turn, including changes to separate variations', () => {
-    const turn = new TurnResults(ad);
+  it('records the saves of one turn and nothing it only read, drafted or left unchanged', () => {
+    const turn = new TurnResults(ad, 2);
     for (const [number, variation] of [
+      [2, 'sunset'],
       [3, 'SUNSET'],
       [4, 'ocean'],
       [4, 'ocean'],
@@ -26,6 +70,8 @@ describe('chat results', () => {
       turn.start('edit', 'mcp__blitframe__edit_project', { variation });
       turn.done('edit', JSON.stringify({ id: 'v' + number, number, projectId: 'p1' }));
     }
+    turn.start('draft', 'edit_project', { moveHead: false });
+    turn.done('draft', '{"id":"v5","number":5}');
     turn.start('other', 'edit_project', { projectId: 'p2' });
     turn.done('other', '{"id":"v6","number":6}');
     turn.start('read', 'get_version', {});
@@ -35,13 +81,24 @@ describe('chat results', () => {
       { id: 'v4', number: 4, message: '', variation: 'ocean' },
     ]);
   });
-  it('groups a new variation and its first edit into one tile', () => {
-    const turn = new TurnResults(ad);
-    turn.start('new', 'blitframe_create_variation', { projectId: 'p1' });
-    turn.done('new', '{"name":"lime","headVersionId":"source"}');
-    turn.start('edit', 'edit_project', { variation: 'lime' });
-    turn.done('edit', '{"id":"v4","number":4}');
-    expect(turn.group()).toMatchObject({ versions: [], variations: [{ name: 'lime', headVersionId: 'v4' }] });
+  it('keeps the last save of each variation and calls the earlier ones drafts', () => {
+    const turn = new TurnResults(ad, 2);
+    for (const [number, variation] of [
+      [3, 'v2-1x1'],
+      [4, 'v2-9x16'],
+      [5, 'v2-1x1'],
+    ] as const) {
+      turn.start('edit', 'edit_project', { variation });
+      turn.done('edit', JSON.stringify({ id: 'v' + number, number }));
+    }
+    const { finals, drafts } = split(turn.group(), () => undefined);
+    expect(finals.map((v) => v.id)).toEqual(['v4', 'v5']);
+    expect(drafts).toEqual(['v3']);
+  });
+  it('hides the corrected saves of a chat stored by an earlier release', () => {
+    const { finals } = split(saved, find);
+    expect(finals.map((v) => v.number)).toEqual([5, 6, 7, 8]);
+    expect(draftsIn([saved], find)).toEqual(['v3', 'v4']);
   });
   it('only reports completed rows for a batch created in this turn, once', () => {
     const turn = new TurnResults(ad);
@@ -55,16 +112,13 @@ describe('chat results', () => {
       turn.start(id, 'get_variation_batch', {});
       turn.done(id, JSON.stringify(batch));
     }
-    expect(turn.group()).toMatchObject({
-      pending: [],
-      failed: 1,
-      variations: [
-        { name: 'blue', headVersionId: 'v4' },
-        { name: 'green', headVersionId: 'v5' },
-      ],
-    });
+    expect(turn.group()).toMatchObject({ pending: [], failed: 1 });
+    expect(turn.group().variations).toEqual([
+      { name: 'blue', headVersionId: 'v4' },
+      { name: 'green', headVersionId: 'v5' },
+    ]);
   });
-  it('can resume a truncated batch from its ID and handles a missing edit reply', () => {
+  it('can resume a truncated batch from its ID and remembers edits whose reply was lost', () => {
     const turn = new TurnResults(ad);
     turn.start('create', 'create_variation_batch', {});
     turn.done('create', '{"id":"b1","projectId":"p1","variations":[');
@@ -72,6 +126,37 @@ describe('chat results', () => {
     expect(mergeBatch(turn.group(), batch)).toMatchObject({ pending: [], failed: 1 });
     turn.start('edit', 'edit_project', { variation: 'sunset' });
     turn.done('edit', '');
-    expect(turn.missing).toBe(true);
+    turn.start('cut', 'edit_project', { variation: 'ocean' });
+    turn.start('refused', 'edit_project', { variation: 'lime' });
+    turn.failed('refused');
+    expect(turn.unsure).toEqual(['sunset', 'ocean']);
+  });
+});
+
+describe('the version list', () => {
+  it('names each version after the one it was made from, past hidden drafts', () => {
+    const rows = versionRows(all, new Set(['v3', 'v4']), new Map());
+    expect(rows.map((v) => [v.number, v.title, v.from])).toEqual([
+      [8, 'V1-9x16', 1],
+      [7, 'V1-1x1', 1],
+      [6, 'V2-9x16', 2],
+      [5, 'V2-1x1', 2],
+      [2, '', 1],
+      [1, '', null],
+    ]);
+    expect(rows.map(fromLabel)).toEqual(['', '', '', '', 'from V1', '']);
+  });
+  it('adds the source when the name lacks it and follows a version that restarted from an older one', () => {
+    const rows = versionRows(
+      [listed(5, 'main', 3), listed(4, 'square', 2), listed(3, 'main', 2), listed(2, 'main', 1), listed(1, 'main', null)],
+      new Set(),
+      new Map([['v5', 'v1']]),
+    );
+    expect(rows.slice(0, 2).map((v) => [v.title, v.from])).toEqual([
+      ['', 1],
+      ['V2-square', 2],
+    ]);
+    expect(variationTitle('v12-red')).toBe('V12-red');
+    expect(variationTitle('main')).toBe('');
   });
 });
