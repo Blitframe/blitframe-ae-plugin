@@ -318,8 +318,18 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       ...made,
       versions: [...made.versions, ...found.map((v) => ({ id: v.id, number: v.number, message: v.message, variation: v.variation }))],
     };
-    refreshHistory();
     const { finals } = split(group, (id) => index.get(id));
+    // Each version the agent saved gets its video; the versions of a variation batch, which can be a thousand, wait for a click.
+    const saved = new Set(group.versions.map((v) => v.id));
+    void Promise.allSettled(
+      finals
+        .filter((v) => saved.has(v.id) && index.get(v.id)?.renderable !== false)
+        .map(async (v) => {
+          const { items } = await services.blitframe.listRenders(a.projectId, undefined, v.id);
+          if (!items.some((r) => r.format !== 'frames' && r.status !== 'failed')) await services.blitframe.render(v.id);
+        }),
+    ).then(refreshHistory);
+    refreshHistory();
     const newest = finals[finals.length - 1];
     if (!newest) return group;
     setHomeTick((t) => t + 1);

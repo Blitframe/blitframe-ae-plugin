@@ -23,7 +23,7 @@ const send = async (page: Page, text: string) => {
   await page.locator('[data-chat-send]').click();
 };
 
-test('four requested sizes add four versions, without the saves the agent corrected and without rendering', async ({ page }) => {
+test('four requested sizes add four versions, each with its video started, without the saves the agent corrected', async ({ page }) => {
   const { errors, renders } = await open(page, 'sizes=1x1,9x16,4x5,21x9');
   await send(page, 'Make it in four sizes');
   await expect(page.locator('[data-step="blitframe_edit_project"]')).not.toHaveCount(0);
@@ -41,7 +41,8 @@ test('four requested sizes add four versions, without the saves the agent correc
   await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '16');
   await expect(page.locator('[data-chat-input]')).toHaveAttribute('placeholder', 'Describe a change to V16');
   await expect(page.getByText('Variations')).toHaveCount(0);
-  expect(renders).toEqual([]);
+  expect(renders.length).toBe(4);
+  expect(new Set(renders).size).toBe(4);
   expect(errors).toEqual([]);
 });
 
@@ -61,7 +62,7 @@ test('every version sits in one list, and a change to any of them becomes the ne
   await send(page, 'Start again from this one');
   await expect(page.locator('[data-chat-version="27"]')).toBeVisible({ timeout: 15_000 });
   await expect(row(page, 27)).toContainText('from V12');
-  expect(renders).toEqual([]);
+  expect(renders).toEqual(['mock create render v-26', 'mock create render v-27']);
   expect(errors).toEqual([]);
 });
 
