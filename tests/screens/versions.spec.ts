@@ -41,8 +41,8 @@ test('four requested sizes add four versions, each with its video started, witho
   await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '16');
   await expect(page.locator('[data-chat-input]')).toHaveAttribute('placeholder', 'Describe a change to V16');
   await expect(page.getByText('Variations')).toHaveCount(0);
+  await expect.poll(() => new Set(renders).size).toBe(4);
   expect(renders.length).toBe(4);
-  expect(new Set(renders).size).toBe(4);
   expect(errors).toEqual([]);
 });
 
@@ -62,7 +62,7 @@ test('every version sits in one list, and a change to any of them becomes the ne
   await send(page, 'Start again from this one');
   await expect(page.locator('[data-chat-version="27"]')).toBeVisible({ timeout: 15_000 });
   await expect(row(page, 27)).toContainText('from V12');
-  expect(renders).toEqual(['mock create render v-26', 'mock create render v-27']);
+  await expect.poll(() => renders).toEqual(['mock create render v-26', 'mock create render v-27']);
   expect(errors).toEqual([]);
 });
 
