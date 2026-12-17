@@ -23,7 +23,7 @@ const send = async (page: Page, text: string) => {
   await page.locator('[data-chat-send]').click();
 };
 
-test('four requested sizes add four versions, without the saves the agent corrected and without rendering', async ({ page }) => {
+test('four requested sizes add four versions, each with its video started, without the saves the agent corrected', async ({ page }) => {
   const { errors, renders } = await open(page, 'sizes=1x1,9x16,4x5,21x9');
   await send(page, 'Make it in four sizes');
   await expect(page.locator('[data-step="blitframe_edit_project"]')).not.toHaveCount(0);
@@ -41,7 +41,8 @@ test('four requested sizes add four versions, without the saves the agent correc
   await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '16');
   await expect(page.locator('[data-chat-input]')).toHaveAttribute('placeholder', 'Describe a change to V16');
   await expect(page.getByText('Variations')).toHaveCount(0);
-  expect(renders).toEqual([]);
+  await expect.poll(() => new Set(renders).size).toBe(4);
+  expect(renders.length).toBe(4);
   expect(errors).toEqual([]);
 });
 
@@ -61,7 +62,7 @@ test('every version sits in one list, and a change to any of them becomes the ne
   await send(page, 'Start again from this one');
   await expect(page.locator('[data-chat-version="27"]')).toBeVisible({ timeout: 15_000 });
   await expect(row(page, 27)).toContainText('from V12');
-  expect(renders).toEqual([]);
+  await expect.poll(() => renders).toEqual(['mock create render v-26', 'mock create render v-27']);
   expect(errors).toEqual([]);
 });
 
@@ -218,4 +219,33 @@ test('a compact preview shows native controls on hover and plays from the indica
   await expect(play).toBeVisible();
   await movie.focus();
   await expect(play).toBeHidden();
+});
+
+test('a thousand chat results mount a few cards, search by keyboard and scroll to the end', async ({ page }) => {
+  test.setTimeout(150_000);
+  const { errors } = await open(page, 'batch=1000&noVideo=1');
+  await send(page, 'Make a thousand variations');
+  const batch = page.locator('[data-chat-results]');
+  const search = batch.getByRole('searchbox');
+  const list = batch.getByRole('region');
+  await expect(batch).toContainText('of 1000 versions', { timeout: 120_000 });
+  expect(await list.locator('button').count()).toBeLessThanOrEqual(30);
+  await search.fill('look-1000');
+  await expect(batch).toContainText('1 match');
+  await expect(list.locator('button')).toHaveCount(1);
+  await search.press('ArrowDown');
+  await expect(list.locator('button')).toBeFocused();
+  await list.locator('button').press('Enter');
+  await expect(list.locator('button')).toHaveAttribute('aria-pressed', 'true');
+  await search.fill('');
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2;
+  });
+  await expect(list.locator('[aria-posinset="502"]')).toBeInViewport();
+  expect(await list.locator('button').count()).toBeLessThanOrEqual(30);
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(batch).toContainText('1000 of 1000 versions');
+  expect(errors).toEqual([]);
 });

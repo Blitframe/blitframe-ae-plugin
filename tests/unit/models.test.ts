@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { claudeCatalog, claudeDiscovery, codexCatalog, discoverModels } from '../../src/core/agent/models';
+import { claudeCatalog, claudeDiscovery, codexCatalog, codexDiscovery, discoverModels } from '../../src/core/agent/models';
 import { agentArgs, parseLine } from '../../src/core/agent/run';
 import { supportText } from '../../src/panel/blitframe/support';
 import { node } from './support';
 
 describe('explicit models', () => {
-  it('offers only Opus 5.5 or later and Fable, by resolved version', () => {
+  it('offers Opus and Sonnet from 5.5 and Fable from 5.2, by resolved version, and never Haiku', () => {
     const rows = claudeCatalog([
       { value: 'default', displayName: 'Default', resolvedModel: 'claude-opus-4-6' },
       { value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-10', supportedEffortLevels: ['high'] },
@@ -13,16 +13,23 @@ describe('explicit models', () => {
       { value: 'fable', displayName: 'Fable', resolvedModel: 'claude-fable-5-2' },
       { value: 'claude-fable-5-1', displayName: 'Fable 5.1' },
       { value: 'claude-haiku-4-5-20251001', displayName: 'Haiku 4.5' },
+      { value: 'haiku', displayName: 'Haiku', resolvedModel: 'claude-haiku-5-5' },
       { value: 'sonnet', displayName: 'Sonnet', resolvedModel: 'claude-sonnet-5-5' },
+      { value: 'claude-sonnet-5', displayName: 'Sonnet 5' },
     ]);
-    expect(rows.map((r) => r.name)).toEqual(['Opus 5.10', 'Fable 5.2']);
+    expect(rows.map((r) => r.name)).toEqual(['Opus 5.10', 'Fable 5.2', 'Sonnet 5.5']);
     expect(rows[0]).toMatchObject({ family: 'opus', id: 'claude-opus-5-10', efforts: ['high'] });
   });
-  it('drops older Opus releases and aliases without IDs', () => {
+  it('drops releases older than their line allows and aliases without IDs', () => {
     const ids = (values: string[]) => claudeCatalog(values.map((value) => ({ value, displayName: value }))).map((m) => m.id);
-    expect(ids(['opus', 'fable', 'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-4', 'claude-opus-4-5-20251101'])).toEqual([]);
-    expect(ids(['claude-opus-5-5'])).toEqual(['claude-opus-5-5']);
-    expect(ids(['claude-opus-6'])).toEqual(['claude-opus-6']);
+    const old = ['claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-4', 'claude-opus-4-5-20251101', 'claude-sonnet-5', 'claude-sonnet-4-6'];
+    expect(
+      ids(['opus', 'fable', ...old, 'claude-haiku-4-5-20251001', 'claude-fable-5', 'claude-fable-5-1', 'claude-haiku-5-6', 'claude-haiku-7']),
+    ).toEqual([]);
+    for (const id of ['claude-opus-5-5', 'claude-opus-6', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-fable-6']) expect(ids([id])).toEqual([id]);
+  });
+  it('offers a Claude line it has never seen, whatever its version', () => {
+    expect(claudeCatalog([{ value: 'claude-aurora-1', displayName: 'Aurora' }]).map((m) => m.name)).toEqual(['Aurora 1']);
   });
   it('tells an outdated Claude CLI from one that gave no list', () => {
     const old = claudeDiscovery([
@@ -43,6 +50,32 @@ describe('explicit models', () => {
     }));
     entries[4].visibility = 'hide';
     expect(codexCatalog(entries).map((m) => m.id)).toEqual(['gpt-6.10-astra', 'gpt-6.1-sol']);
+  });
+  it('hides ChatGPT models older than GPT-6 and the Luna and Terra lines, and keeps lines it has never seen', () => {
+    const entries = [
+      'gpt-5.6-luna',
+      'gpt-5.5',
+      'gpt-5.4-mini',
+      'gpt-4o',
+      'gpt-6-luna',
+      'gpt-7-terra',
+      'gpt-6-sol',
+      'gpt-6.1-sol',
+      'gpt-6-astra',
+      'gpt-7-vega',
+      'nova-2',
+    ].map((slug) => ({
+      slug,
+      display_name: slug,
+      visibility: 'list',
+    }));
+    expect(codexCatalog(entries).map((m) => m.id)).toEqual(['gpt-6.1-sol', 'gpt-6-astra', 'gpt-7-vega', 'nova-2']);
+  });
+  it('tells an outdated ChatGPT from one that gave no list', () => {
+    const listed = (slugs: string[]) => slugs.map((slug) => ({ slug, display_name: slug, visibility: 'list' }));
+    expect(codexDiscovery(listed(['gpt-5.5', 'gpt-5.4-mini']))).toEqual({ models: [], outdated: true });
+    expect(codexDiscovery([])).toEqual({ models: [], outdated: false });
+    expect(codexDiscovery(listed(['gpt-6-sol'])).outdated).toBe(false);
   });
   it('requires explicit models on new and resumed turns', () => {
     for (const agent of ['codex', 'claude'] as const) {

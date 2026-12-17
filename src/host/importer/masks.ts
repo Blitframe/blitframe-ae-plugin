@@ -38,7 +38,14 @@ export function applyMasks(aeLayer: AeLayer, masksProperties: Lottie[], frameRat
           var fVal;
           if (maskData.f.a === 1 && Array.isArray(maskData.f.k)) {
             var fKeys = separateCoincidentKeys(maskData.f.k);
+            var bothAxes = function (v: any) {
+              if (v === undefined) return v;
+              if (!Array.isArray(v)) return [v, v];
+              return v.length > 1 ? v : [v[0], v[0]];
+            };
             for (var fi = 0; fi < fKeys.length; fi++) {
+              fKeys[fi].s = bothAxes(fKeys[fi].s);
+              fKeys[fi].e = bothAxes(fKeys[fi].e);
               if (fKeys[fi].t !== undefined && fKeys[fi].s !== undefined) {
                 var fTime = fKeys[fi].t / frameRate;
                 fVal = fKeys[fi].s;
@@ -46,7 +53,8 @@ export function applyMasks(aeLayer: AeLayer, masksProperties: Lottie[], frameRat
                 try {
                   maskFeatherProp.setValueAtTime(fTime, [fVal[0], fVal.length > 1 ? fVal[1] : fVal[0]]);
                 } catch (keyError) {
-                  if (logger) logger.log('  [Warn] Mask Feather key at frame ' + fKeys[fi].t + ': ' + keyError.toString());
+                  if (logger && !/divide by zero/i.test(keyError.toString()))
+                    logger.log('  [Warn] Mask Feather key at frame ' + fKeys[fi].t + ': ' + keyError.toString());
                 }
               }
             }

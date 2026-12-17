@@ -19,6 +19,7 @@ export interface ExporterHost {
   exporterAssetProcessed(isAudio: boolean, jpg: boolean, encoded: string | null): Promise<void>;
   exporterExpressionProcessed(processed: Record<string, unknown>, id: string): Promise<void>;
   exporterTemporaryFolder(): Promise<string>;
+  exporterCanWriteFiles(): Promise<boolean>;
 }
 
 export interface ExportProgress {
@@ -45,6 +46,7 @@ export interface ExportResult {
   fonts: LocalFont[];
   sources: Record<string, string>;
   reportPath: string | null;
+  scriptsBlocked: boolean;
 }
 
 interface Run {
@@ -58,6 +60,8 @@ interface Run {
   sources: Record<string, string>;
   onProgress: (p: ExportProgress) => void;
   onFonts?: FontsQuestion;
+  failed?: boolean;
+  scriptsBlocked?: boolean;
   resolve: (r: ExportResult) => void;
 }
 
@@ -77,10 +81,26 @@ export class ExporterSession {
   constructor(private readonly deps: ExporterDeps) {
     this.now = deps.now ?? (() => Date.now());
     const handlers: Record<string, (data: any) => void | Promise<void>> = {
-      'bm:render:update': (data) => {
-        if (!this.run) return;
+      'bm:render:update': async (data) => {
+        const run = this.run;
+        if (!run) return;
+        // The exporter reports a failure as progress and sends nothing after it; cancelling resets it and ends the run.
+        if (String(data.message).trim() === 'Render Failed') {
+          if (run.failed) return;
+          run.failed = true;
+          // The exporter writes its files from scheduled tasks, which After Effects blocks unless this setting is on.
+          run.scriptsBlocked = !(await this.deps.host.exporterCanWriteFiles().catch(() => true));
+          run.notes.unshift({
+            severity: 'error',
+            message: run.scriptsBlocked
+              ? 'After Effects is not letting scripts write files. Turn on Allow Scripts to Write Files and Access Network in its Scripting & Expressions settings, then export again.'
+              : 'After Effects could not finish the export.',
+          });
+          await this.deps.host.exporterCancel().catch(() => this.finish(false, true));
+          return;
+        }
         const progress = Number(data.progress);
-        this.run.onProgress({ fraction: isFinite(progress) && progress > 0 ? progress : null, message: data.message ? String(data.message) : null });
+        run.onProgress({ fraction: isFinite(progress) && progress > 0 ? progress : null, message: data.message ? String(data.message) : null });
       },
       'bm:render:fonts': async (data) => {
         const fonts = typeof data.fonts === 'string' ? JSON.parse(data.fonts) : (data.fonts ?? []);
@@ -130,7 +150,7 @@ export class ExporterSession {
         if (this.run && data.summary) this.run.validation = data.summary;
       },
       'bm:render:complete': () => this.finish(false, false),
-      'bm:render:cancel': () => this.finish(true, false),
+      'bm:render:cancel': () => this.finish(!this.run?.failed, !!this.run?.failed),
     };
     for (const [type, handler] of Object.entries(handlers)) {
       deps.on(type, (raw) => {
@@ -213,6 +233,7 @@ export class ExporterSession {
       fonts: [],
       sources: {},
       reportPath: null,
+      scriptsBlocked: false,
     };
   }
 
@@ -247,6 +268,7 @@ export class ExporterSession {
       fonts: written ? run.fonts : [],
       sources: written ? run.sources : {},
       reportPath: written ? run.reportPath : null,
+      scriptsBlocked: !!run.scriptsBlocked,
     });
   }
 
@@ -255,8 +277,11 @@ export class ExporterSession {
     const { fs, path, os } = this.deps.node;
     try {
       const folder = await this.deps.host.exporterTemporaryFolder();
-      const root = path.join(os.tmpdir(), 'Bodymovin');
-      if (folder && path.dirname(path.resolve(folder)).toLowerCase() === root.toLowerCase()) {
+      if (!folder || !fs.existsSync(folder)) return;
+      // ExtendScript's temp folder can be a subfolder of the system one, named through a link: /var is /private/var on macOS.
+      const parent = fs.realpathSync(path.dirname(folder));
+      const below = path.relative(fs.realpathSync(os.tmpdir()), parent);
+      if (path.basename(parent) === 'Bodymovin' && below && !below.startsWith('..') && !path.isAbsolute(below)) {
         fs.rmSync(folder, { recursive: true, force: true });
       }
     } catch (err) {

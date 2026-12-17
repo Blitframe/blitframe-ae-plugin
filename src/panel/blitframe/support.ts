@@ -46,6 +46,9 @@ export function supportText(chat: Chat, composition: string, environment: string
       case 'error':
         lines.push('Error', m.text);
         break;
+      case 'stopped':
+        lines.push('Stopped');
+        break;
       case 'steps':
         for (const step of m.steps) lines.push(step.name + ' · ' + step.state);
         break;

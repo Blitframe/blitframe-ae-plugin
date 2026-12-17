@@ -361,7 +361,8 @@ const SCREENS: Screen[] = [
       await reachFontPrompt(page);
       await page.getByRole('button', { name: /Replace fonts?$/ }).click();
       await page.getByRole('button', { name: /Use replacements?$/ }).click();
-      await expect(page.locator('.font-warning')).toContainText('substitute font');
+      await expect(page.locator('[data-version]').first()).toBeVisible();
+      await expect(page.getByText('substitute font')).toHaveCount(0);
     },
   },
   {

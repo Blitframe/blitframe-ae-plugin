@@ -45,6 +45,17 @@ export function exporterExpressionProcessed(processed: Record<string, unknown>, 
   bodymovin().bm_expressionHelper.saveExpression(processed, id);
 }
 
+// No script can turn this setting on: saving it aborts the script. The panel reads it and opens the settings page instead.
+export function exporterCanWriteFiles(): boolean {
+  return app.preferences.getPrefAsLong('Main Pref Section v2', 'Pref_SCRIPTING_FILE_NETWORK_SECURITY') === 1;
+}
+
+// Returns once the person closes the settings; 3131 opens them when After Effects runs in another language.
+export function openScriptingSettings(): boolean {
+  app.executeCommand(app.findMenuCommandId('Scripting & Expressions...') || 3131);
+  return exporterCanWriteFiles();
+}
+
 // The folder this export staged its files in; the panel removes it afterwards, since the exporter only clears folders a day old.
 export function exporterTemporaryFolder(): string {
   var folder = bodymovin().bm_fileManager.getTemporaryFolder();

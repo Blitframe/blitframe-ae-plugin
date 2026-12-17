@@ -38,6 +38,7 @@ export type Message =
   | { role: 'agent'; text: string }
   | { role: 'steps'; steps: Step[] }
   | { role: 'error'; text: string }
+  | { role: 'stopped' }
   | Results
   | { role: 'version'; version: MadeVersion };
 
@@ -114,7 +115,7 @@ export class Chats {
   private gone = new Set<string>();
   private runs = new Map<
     string,
-    { handle: RunHandle; ad: AdRef; request: TurnRequest; before: number; launching: boolean; resumed: boolean; stopping: boolean }
+    { handle: RunHandle; ad: AdRef; request: TurnRequest; before: number; launching: boolean; resumed: boolean; stopping: boolean; stopped: boolean }
   >();
   private carried = new Map<string, ReturnType<TurnResults['earlier']> & { before: number }>();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
@@ -249,10 +250,25 @@ export class Chats {
     const hidden = draftsIn(messages, find);
     const since = Math.min(...[...this.runs].filter(([key]) => key.startsWith(adKey + '/')).map(([, run]) => run.before));
     if (isFinite(since)) {
-      const sent = new Set(messages.flatMap((m) => (m.role === 'version' ? [m.version.id] : [])));
+      const sent = new Set(this.posted(messages));
       hidden.push(...all.filter((v) => v.number > since && !sent.has(v.id)).map((v) => v.id));
     }
     return hidden;
+  }
+
+  private posted(messages: Message[]): string[] {
+    return messages.flatMap((m) =>
+      m.role === 'version'
+        ? [m.version.id]
+        : m.role === 'results'
+          ? [...m.versions.map((v) => v.id), ...m.variations.map((v) => v.headVersionId)]
+          : [],
+    );
+  }
+
+  // Every version a chat of this composition already shows as a result.
+  recorded(adKey: string): string[] {
+    return this.posted(this.list(adKey).flatMap((e) => this.get(adKey + '/' + e.id).messages));
   }
 
   origins(adKey: string): [string, string][] {
@@ -265,7 +281,11 @@ export class Chats {
 
   stop(key: string) {
     this.queues.delete(key);
-    this.runs.get(key)?.handle.cancel();
+    const run = this.runs.get(key);
+    if (run) {
+      if (!run.handle.answered?.()) run.stopped = true;
+      run.handle.cancel();
+    }
     this.emit();
   }
 
@@ -287,7 +307,8 @@ export class Chats {
       this.set(key, { ...this.get(key), messages: [...this.get(key).messages, { role: 'user', ...message.shown }] });
       return;
     }
-    const last = this.queues.get(key)?.at(-1);
+    const queue = this.queues.get(key);
+    const last = queue?.[queue.length - 1];
     if (run.stopping && last && last.ad.variation === ad.variation && last.item.request.model === message.request.model) {
       last.item.request.prompt += '\n\nUpdated instructions: ' + message.request.prompt;
       last.item.shown = { text: last.item.shown.text + '\n' + message.shown.text, files: [...last.item.shown.files, ...message.shown.files] };
@@ -350,11 +371,16 @@ export class Chats {
       launching: false,
       resumed: false,
       stopping: false,
+      stopped: false,
     };
     this.runs.set(key, active);
     this.emit();
     request.target = { projectId: ad.projectId, variation: ad.variation };
-    const base = await before().catch(() => undefined);
+    let unloaded = false;
+    const base = await before().catch(() => {
+      unloaded = true;
+      return undefined;
+    });
     if (base) {
       const owner = (base.version as { variation?: unknown }).variation;
       request.base = {
@@ -366,7 +392,7 @@ export class Chats {
       };
     }
     const start = earlier?.before ?? base?.newest ?? 0;
-    if (earlier || base) active.before = start;
+    if (earlier || !unloaded) active.before = start;
     turn.before = start;
     const results = new TurnResults(ad, start, earlier);
     const current = this.services.connection.current;
@@ -375,6 +401,13 @@ export class Chats {
       update((c) => ({
         ...c,
         messages: [...c.messages, { role: 'error', text: 'The workspace changed. Return to the original workspace to send this message.' }],
+      }));
+      return this.finish(key, ad, results, start);
+    }
+    if (unloaded) {
+      update((c) => ({
+        ...c,
+        messages: [...c.messages, { role: 'error', text: "The versions couldn't load, so the agent didn't start." }],
       }));
       return this.finish(key, ad, results, start);
     }
@@ -407,7 +440,8 @@ export class Chats {
       }
       if (e.kind === 'tool') {
         results.start(e.id, e.name, e.input);
-        const step: Step = { id: e.id, name: e.name, state: 'running', detail: '' };
+        const stills = /(?:^|_)render$/.test(e.name) && e.input.format === 'frames';
+        const step: Step = { id: e.id, name: stills ? e.name + '_frames' : e.name, state: 'running', detail: '' };
         update((c) => {
           const last = c.messages[c.messages.length - 1];
           return last?.role === 'steps'
@@ -466,7 +500,11 @@ export class Chats {
     const next = this.queues.get(key)?.[0];
     if (!stopping || next?.ad.variation !== ad.variation) return this.finish(key, ad, results, before);
     const earlier = results.earlier();
-    if (!earlier.versions.length && !earlier.unread.length) next.before = base;
+    if (!earlier.versions.length && !earlier.unread.length) {
+      const told = this.runs.get(key)?.request.instructions;
+      next.before = base;
+      if (told !== undefined) next.instructions = () => told;
+    }
     this.carried.set(key, { ...earlier, before });
     this.runs.delete(key);
     this.set(key, { ...this.get(key), running: false });
@@ -474,11 +512,14 @@ export class Chats {
   }
 
   private async finish(key: string, ad: AdRef, results: TurnResults, before: number) {
+    const stopped = this.runs.get(key)?.stopped;
     const made = results.group();
     const group = await this.ended(ad, made, results.unsure, before).catch(() => made);
     const messages = this.get(key).messages.slice();
     if (group.variations.length || group.pending.length || group.failed || group.versions.length > 1) messages.push(group);
     else if (group.versions.length) messages.push({ role: 'version', version: group.versions[0] });
+    // An error stays last, where it offers to try again.
+    if (stopped && messages[messages.length - 1]?.role !== 'error') messages.push({ role: 'stopped' });
     this.runs.delete(key);
     this.set(key, { ...this.get(key), messages, running: false });
     this.sendNext(key);

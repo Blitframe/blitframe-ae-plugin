@@ -104,14 +104,15 @@ export function ExportRun({
   const cancelled = run.items.some((i) => i.state === 'cancelled');
   const issue = toBlitframe && run.finished && total === 1 && failed ? run.items[0] : null;
 
+  const ended = cancelled ? 'stopped' : !done && failed ? 'failed' : 'finished';
   const title = run.finished
     ? toBlitframe
       ? done === total
         ? 'Exported to Blitframe'
-        : 'Export to Blitframe ' + (cancelled ? 'stopped' : 'finished')
+        : 'Export to Blitframe ' + ended
       : done === total
         ? 'Exported locally'
-        : 'Local export ' + (cancelled ? 'stopped' : 'finished')
+        : 'Local export ' + ended
     : toBlitframe
       ? 'Exporting to Blitframe'
       : 'Exporting locally';
@@ -122,7 +123,7 @@ export function ExportRun({
         failed ? failed + ' failed' : '',
         asking ? asking + ' waiting for you' : '',
         skipped ? skipped + ' not exported' : '',
-        run.seconds.toFixed(1) + ' s',
+        done ? run.seconds.toFixed(1) + ' s' : '',
       ]
         .filter(Boolean)
         .join(' · ')
@@ -250,8 +251,16 @@ export function ExportRun({
                       <p className="error-text">{item.error}</p>
                     )}
                     {item.fix === 'check' && run.finished && signedIn && <button onClick={() => onResend(index, 'anyway')}>Send anyway</button>}
+                    {item.result?.scriptsBlocked && run.finished && (
+                      <button
+                        className="primary"
+                        onClick={() => void services.host.openScriptingSettings().then((allowed) => allowed && onRetryExport?.())}
+                      >
+                        Open settings
+                      </button>
+                    )}
                     {onRetryExport && run.finished && (
-                      <button className="primary" onClick={onRetryExport}>
+                      <button className={item.result?.scriptsBlocked ? undefined : 'primary'} onClick={onRetryExport}>
                         Retry export
                       </button>
                     )}

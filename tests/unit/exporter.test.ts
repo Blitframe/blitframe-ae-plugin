@@ -90,6 +90,7 @@ function fakeExporter() {
   const handlers = new Map<string, (data: unknown) => void>();
   const calls: { name: string; args: unknown[] }[] = [];
   let temp = '';
+  let canWrite = true;
   const host: ExporterHost = {
     exporterRender: async (comp: ExporterComposition) => {
       calls.push({ name: 'render', args: [comp] });
@@ -108,6 +109,7 @@ function fakeExporter() {
       calls.push({ name: 'expression', args });
     },
     exporterTemporaryFolder: async () => temp,
+    exporterCanWriteFiles: async () => canWrite,
   };
   const session = new ExporterSession({
     host,
@@ -120,6 +122,7 @@ function fakeExporter() {
     calls,
     emit: (type: string, data: unknown) => handlers.get(type)!(typeof data === 'string' ? data : JSON.stringify(data)),
     setTemp: (t: string) => (temp = t),
+    setCanWrite: (allowed: boolean) => (canWrite = allowed),
   };
 }
 
@@ -173,6 +176,40 @@ describe('export session', () => {
     expect(fs.existsSync(temp)).toBe(false);
     expect(fake.session.busy).toBe(false);
   });
+
+  it('cleans a temp folder kept below the system one, as on macOS, and leaves any other folder', async () => {
+    const root = path.join(tempDir(), 'TemporaryItems');
+    for (const [folder, kept] of [
+      [path.join(root, 'Bodymovin', 'k3j9x2m1q8'), false],
+      [path.join(root, 'Work', 'k3j9x2m1q8'), true],
+    ] as const) {
+      fs.mkdirSync(folder, { recursive: true });
+      const fake = fakeExporter();
+      fake.setTemp(fs.realpathSync(folder));
+      const done = fake.session.start(COMP, path.join(tempDir(), 'data.json'), exportSettings(COMP), () => undefined);
+      fake.emit('bm:render:complete', '7');
+      await done;
+      expect(fs.existsSync(folder)).toBe(kept);
+    }
+  });
+
+  it.each([true, false])(
+    'ends as failed when After Effects reports the export failed, and says whether scripts may write files (%s)',
+    async (canWrite) => {
+      const fake = fakeExporter();
+      fake.setCanWrite(canWrite);
+      const done = fake.session.start(COMP, path.join(tempDir(), 'data.json'), exportSettings(COMP), () => undefined);
+      fake.emit('bm:alert', { message: 'Could not export files <br /> Is Allow Scripts to Write Files and Access Network enabled?' });
+      fake.emit('bm:render:update', { type: 'update', message: 'Render Failed ', compId: 7, progress: 1, isFinished: false });
+      const result = await Promise.race([done, new Promise<string>((r) => setTimeout(() => r('still waiting'), 200))]);
+      expect(result).toMatchObject({ cancelled: false, ok: false, scriptsBlocked: !canWrite });
+      const first = (result as Exclude<typeof result, string>).findings[0];
+      expect(first.severity).toBe('error');
+      expect(first.message).not.toBe('Could not export files');
+      expect(fake.calls.map((c) => c.name)).toContain('cancel');
+      expect(fake.session.busy).toBe(false);
+    },
+  );
 
   it('cancels', async () => {
     const fake = fakeExporter();

@@ -61,6 +61,8 @@ const EARLY_SECONDS = 60;
 
 export class Connection {
   private state: ConnectionState = { status: 'signedOut' };
+  // What a cancelled sign-in goes back to when the last one failed: a failed workspace switch keeps the connection it had.
+  private settled: ConnectionState = { status: 'signedOut' };
   private listeners = new Set<(state: ConnectionState) => void>();
   private discovery: Discovery | null = null;
   private access: { token: string; expiresAt: number } | null = null;
@@ -83,6 +85,7 @@ export class Connection {
 
   private set(state: ConnectionState): void {
     this.state = state;
+    if (state.status === 'signedIn' || state.status === 'signedOut') this.settled = state;
     for (const fn of this.listeners) fn(state);
   }
 
@@ -168,7 +171,7 @@ export class Connection {
     if (!attempt || (this.state.status === 'connecting' && this.state.finishing)) return;
     this.pending = null;
     attempt.listener?.close();
-    this.set(attempt.previous);
+    this.set(attempt.previous.status === 'error' ? this.settled : attempt.previous);
   }
 
   // Revokes the refresh token at the platform, then forgets it; it is forgotten even when the platform cannot be reached.
@@ -276,7 +279,6 @@ function messageFor(err: unknown): string {
     if (err.error === 'access_denied') return 'You declined the connection.';
     return err.message;
   }
-  if (err instanceof Error && err.name === 'SignInTimedOut') return err.message;
   if (err instanceof Error && err.name === 'NetworkError') return 'Blitframe could not be reached. Check your connection and try again.';
   return err instanceof Error ? err.message : String(err);
 }

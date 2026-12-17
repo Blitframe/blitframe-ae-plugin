@@ -37,6 +37,7 @@ const STEP_NAMES: Record<string, string> = {
   complete_upload: 'Finished uploading',
   get_file_url: 'Located a file',
   render: 'Started a render',
+  render_frames: 'Rendered stills to check',
   get_render: 'Checked the render',
   create_render_link: 'Made a render link',
   list_fonts: 'Looked up fonts',
@@ -54,10 +55,12 @@ export interface TurnContext {
 
 const nameVersion = (v: VersionRow) => 'V' + v.number + (v.title ? ' (' + v.title + ')' : '');
 
+const LISTED = 40;
+
 export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnContext): string {
   return [
-    'You work on compositions in Blitframe through the blitframe MCP tools, as the person signed in to Blitframe for After Effects.',
-    'This chat is about the composition "' +
+    'You work on one composition in Blitframe through the blitframe MCP tools, as the person signed in to Blitframe for After Effects.',
+    'It is "' +
       ad.name +
       '": project ' +
       ad.projectId +
@@ -65,20 +68,21 @@ export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnCon
       ad.variation +
       '.' +
       (empty
-        ? ' It has no versions yet: write its first data.json from what the user asks for, and save it with save_version.'
-        : (selected ? ' The user has ' + nameVersion(selected) + ' selected. A request applies to that version unless it names another one.' : '') +
-          (here ? ' Version ' + here + ' of it is open in After Effects.' : '')),
+        ? ' It has no versions yet.'
+        : (selected ? ' The user has ' + nameVersion(selected) + ' selected. A request applies to that version unless it names another.' : '') +
+          (here ? ' V' + here + ' is open in After Effects.' : '')),
     'Work only on this project.',
-    'Never start a render of any kind, including still frames to check your own work, unless the user asks for a render. This overrides any other guidance about checking with renders. Check the motion data instead.',
-    'The user sees one list called Versions, with every result as V1, V2, V3 and so on, whichever variation holds it. A request for four results must add exactly four versions to that list.',
-    'To change a version, pass its variation explicitly to edit_project. The result is the next version of that variation.',
-    'When asked for alternatives, other sizes or several results, make one variation for each result with create_variation or create_variation_batch, from the version it is based on (fromVersionId), and leave that version unchanged. Name it "v", the number of that version, "-" and a short description, such as v2-1x1 or v2-red. If the name is taken, add a short suffix. Check batch completion with get_variation_batch and report partial failures.',
-    'Finish and check each result before you save it, and save it once. If you still have to correct your own work, save the correction to the same variation, never to a new one: for each variation, the user sees only the last version saved in a request. For the same reason, never save two separate results to one variation in a request.',
+    'The user sees one list, Versions, where every result is V1, V2, V3 and so on, whichever variation holds it. For each variation it shows only the last version saved in a request.',
+    'A request adds exactly one version to that list for each result it asks for.',
+    'When asked for alternatives, other sizes or several results, give each result its own variation: create_variation or create_variation_batch from the version it is based on (fromVersionId), which stays unchanged. Name it "v", the number of that version, "-" and a short description of what makes it different, with a short suffix if the name is taken. For a batch, check get_variation_batch and report partial failures.',
+    'Save each result once, when it is finished. Save a correction of your own work to the same variation, never to a new one, and never save two separate results to one variation in a request.',
     ...(rows.length
       ? [
-          'Newest versions: ' +
+          (rows.length > LISTED
+            ? 'The Versions list has ' + rows.length + ' versions. Its ' + LISTED + ' newest (list_variations and list_versions give the rest): '
+            : 'Every version in the Versions list, newest first: ') +
             rows
-              .slice(0, 40)
+              .slice(0, LISTED)
               .map(
                 (v) =>
                   'V' +
@@ -94,21 +98,22 @@ export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnCon
             '.',
         ]
       : []),
-    'To change more than text, images or video, never write data.json out in a tool call: edit the working file named in this message with small edits or a script, then save it with save_version, which uploads it and any new files. Only if no working file is named, fetch the selected version with get_file_url and curl. A working file path from an earlier message is stale unless this message names the same path. Read and write it as UTF-8.',
-    'When appending a scene, inspect the master sequence and a working neighboring transition. Preserve cadence, overlap, nested timing (shift start, in and out together), controllers and independent product assets. Check BOTH sides of the new transition. The former last scene may have no exit for its price, badge or other elements. Inspect parenting AND keyframes. Make those elements follow the outgoing product as the new one enters, preserving their positions during the hold by converting coordinates to the controller space or matching its motion. Do not just assign a parent index. Leave unrelated scenes unchanged. Check the outgoing, overlap and hold frames against the motion data before saving.',
-    'After a save, give the number of each version the user will see and describe the change briefly. Do not mention versions you corrected along the way. Use plain After Effects language for replies, version names and messages. Say version and save a version. Never call a version a head, a variation a branch, or a save a commit, and never send the user to a Variations tab: there is only the Versions list. Keep internal IDs, JSON property names and commands out of user-facing copy. Only claim a visual check when you actually inspected the result.',
-    'When you render, give the user the download link, and a render link if they asked to share it.',
+    'Every save makes the next version of one variation, so always pass the variation. edit_project can replace text, images and video. Any change can be made in the working file this message names and saved with save_version, which uploads it and any new files.',
+    'The working file is the selected version with each asset path replaced by the path of that file on this computer. Keep those paths, and add a file as an asset whose p is its full path and u is empty. Read and write it as UTF-8. Never write data.json out in a tool call: it is large and slow to send. A working file path from an earlier message is stale unless this message names it too.',
+    "The files those paths point at are the user's originals: never edit, move or delete one. To change one for the project, change a copy and point the asset at the copy.",
+    'Render whenever it helps, stills or video, for example to see your own work or check a product. A render shows a saved version.',
+    'After a save, tell the user the number of each version they will see and briefly what changed. Leave out versions you corrected along the way.',
+    'Write replies, version names and messages in plain After Effects language: say version and save a version, never head, branch or commit, and never point the user to a Variations tab, since there is only the Versions list. Keep ids, JSON property names and commands out of them. Claim a visual check only when you inspected the result.',
+    'When the user asked for a render, give the download link, and a render link if they asked to share it.',
   ].join('\n');
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 
-// An upload serves one edit, within an hour; the agent can also look at the file itself where it is on this computer.
 function attachedText(files: Attached[]): string {
   if (!files.length) return '';
   return (
-    '\n\nAttached files, with their paths on this computer. To put one in the composition, add it to the working file as an asset whose p is that path and u is empty; save_version uploads it. ' +
-    'For a swap through edit_project use its uploadId; each upload serves one edit within an hour. You can read each where it is on this computer.\n' +
+    '\n\nAttached files, each with its path on this computer. An uploadId is for a swap through edit_project and serves one edit within an hour.\n' +
     files.map((f) => '- ' + nameOf(f.path) + ': ' + (f.upload ? 'uploadId ' + f.upload : 'not uploaded') + ', ' + f.path).join('\n')
   );
 }
@@ -143,6 +148,8 @@ function stepText(s: Step): string {
 
 // The chats with the agent on this computer about one ad. An ad has several; each keeps the agent's own conversation, so a later
 // message continues where the last one stopped, and two can run at once since each change is a version of its own.
+const STARTING_MODEL: Partial<Record<AgentId, string>> = { claude: 'opus', codex: 'gpt-astra' };
+
 export function ChatView({
   chats,
   adKey,
@@ -277,9 +284,10 @@ export function ChatView({
   const agentModels = loaded ? catalog.models : [];
   const outdated = loaded && catalog.outdated;
   const pick = agent && (!choice.agent || choice.agent === agent.id) ? choice.picks[agent.id] : undefined;
-  const model = agentModels.find((m) => m.family === pick?.model || m.id === pick?.model);
+  const wanted = pick?.model ?? (agent && STARTING_MODEL[agent.id]);
+  const model = agentModels.find((m) => m.family === wanted || m.id === wanted);
   const efforts = model?.efforts ?? [];
-  const effort = pick && efforts.includes(pick.effort) ? pick.effort : '';
+  const effort = pick && efforts.includes(pick.effort) ? pick.effort : efforts.includes('medium') ? 'medium' : '';
   const label = model ? agent?.name + ' · ' + model.name : outdated ? 'Update ' + agent.name : loaded ? 'Choose model' : 'Loading models…';
   const canSend = !!model && !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
   const describe = (target: AdRef) => {
@@ -366,11 +374,12 @@ export function ChatView({
     const here = linked.get(v.variation);
     const replaceName = here?.comp.name;
     const active = selection.version === v.id;
+    const label = v.number ? 'Version ' + v.number : 'New version';
     return (
       <div className="chat-version" key={i} data-chat-version={v.number}>
         <button
           className="chat-version-pick"
-          aria-label={'Select Version ' + v.number + ' in Versions'}
+          aria-label={'Select ' + label + ' in Versions'}
           aria-pressed={active}
           onClick={() => selection.pick(v.id)}
         >
@@ -378,7 +387,7 @@ export function ChatView({
             {(image) => image}
           </ResultPreview>
           <span className="chat-version-text">
-            <strong>Version {v.number}</strong>
+            <strong>{label}</strong>
             <span className="muted ellipsis" title={[name, message].filter(Boolean).join(' · ')}>
               {name && name + ' · '}
               {message}
@@ -396,7 +405,7 @@ export function ChatView({
                   className="outline"
                   disabled={disabled}
                   onClick={() => onOpenVersion(v.id, true)}
-                  title={'Replace ' + replaceName + ' in After Effects with version ' + v.number}
+                  title={'Replace ' + replaceName + ' in After Effects with ' + label.toLowerCase()}
                   data-chat-replace-version
                 >
                   <span className="ellipsis">Replace {replaceName}</span>
@@ -495,6 +504,12 @@ export function ChatView({
                 )}
               </div>
             );
+          if (m.role === 'stopped')
+            return (
+              <div className="chat-msg muted" key={i} data-chat-msg="stopped">
+                Stopped
+              </div>
+            );
           if (m.role === 'agent')
             return (
               <div className="chat-msg agent" key={i} data-chat-msg="agent">
@@ -564,7 +579,7 @@ export function ChatView({
         })}
         {cut && (
           <div className="chat-msg error" data-chat-cut>
-            After Effects closed while {agent?.name ?? 'the agent'} was working, so it stopped.{' '}
+            The panel closed while {agent?.name ?? 'the agent'} was working, so it stopped.{' '}
             <button className="link" disabled={!canSend} onClick={() => submit('Continue', [])} data-chat-continue>
               Continue
             </button>
@@ -579,7 +594,9 @@ export function ChatView({
         )}
         {waiting.map((q) => (
           <div key={q.id} className="chat-msg user chat-waiting" data-chat-wait>
-            {q.shown.text}
+            <span className="waiting-text" title={q.shown.text}>
+              {q.shown.text}
+            </span>
             {!!q.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
             <div className="waiting-actions">
               <span>{failure ? 'On hold' : 'Waiting for upload'}</span>
@@ -779,7 +796,9 @@ export function ChatView({
                       !agentModels.length && (
                         <div role="alert">
                           {outdated
-                            ? `Claude Code ${agent.version ?? ''} doesn't offer Opus 5.5 or Fable. Run “claude update” in a terminal, or update the Claude app, then`
+                            ? agent.id === 'claude'
+                              ? `Claude Code ${agent.version ?? ''} doesn't offer Sonnet 5.5 or a newer model. Run “claude update” in a terminal, or update the Claude app, then`
+                              : `ChatGPT${agent.version ? ' (Codex ' + agent.version + ')' : ''} doesn't offer GPT-6 Sol or a newer model. Update the ChatGPT app or the Codex CLI, then`
                             : `Couldn't load models. Check your sign-in or update ${agent.name}.`}{' '}
                           <button
                             className="link"

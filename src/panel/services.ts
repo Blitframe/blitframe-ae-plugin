@@ -43,6 +43,8 @@ export interface HostApi {
   selectedProperties(): Promise<SelectedProperty[]>;
   // A PNG data URL of the composition's current frame, or null when After Effects could not draw it.
   previewFrame(id: number, time?: number): Promise<string | null>;
+  // Opens After Effects' Scripting & Expressions settings; answers, once they close, whether scripts may write files.
+  openScriptingSettings(): Promise<boolean>;
 }
 
 export interface ExporterApi {
@@ -160,7 +162,7 @@ export interface Services {
   onThemeChange(fn: () => void): void;
   helpUrl: string;
   checkUpdate(): Promise<UpdateInfo | null>;
-  agents(): Promise<AgentInfo[]>;
+  agents(fresh?: boolean): Promise<AgentInfo[]>;
   agentSignIn(agent: AgentInfo): void;
   agentModels(agent: AgentInfo): Promise<ModelDiscovery>;
   // Runs one chat turn with the agent, serving it the tools for as long as the turn lasts.

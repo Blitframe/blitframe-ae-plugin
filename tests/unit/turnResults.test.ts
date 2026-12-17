@@ -59,6 +59,15 @@ const saved = {
 };
 
 describe('chat results', () => {
+  it('stays unsure about a save that reported failure, since it may have gone through', () => {
+    const turn = new TurnResults(ad, 2);
+    turn.start('t1', 'save_version', { variation: 'Sunset' });
+    turn.failed('t1');
+    turn.start('t2', 'get_variation_batch', {});
+    turn.failed('t2');
+    expect(turn.unsure).toEqual(['sunset']);
+  });
+
   it('records the saves of one turn and nothing it only read, drafted or left unchanged', () => {
     const turn = new TurnResults(ad, 2);
     for (const [number, variation] of [
@@ -127,8 +136,6 @@ describe('chat results', () => {
     turn.start('edit', 'edit_project', { variation: 'sunset' });
     turn.done('edit', '');
     turn.start('cut', 'edit_project', { variation: 'ocean' });
-    turn.start('refused', 'edit_project', { variation: 'lime' });
-    turn.failed('refused');
     expect(turn.unsure).toEqual(['sunset', 'ocean']);
   });
 });

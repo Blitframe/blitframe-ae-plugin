@@ -33,7 +33,8 @@ function project() {
       let id = query.before ?? heads.find((h) => h.name === name)!.headVersionId;
       const items: Version[] = [];
       while (id && items.length < 2) {
-        const v = versions.get(id)!;
+        const v = versions.get(id);
+        if (!v) return { items, next: null };
         items.push(v);
         id = v.parentVersionId;
       }
@@ -84,5 +85,35 @@ describe('version index', () => {
     broken.clear();
     expect((await index.refresh())[0].number).toBe(8);
     expect(index.failed).toBe(0);
+  });
+
+  it('repairs a gap two versions deep after two quick adds', async () => {
+    const { index, versions, heads } = project();
+    await index.refresh();
+    versions.set('v6', version(6, 2));
+    versions.set('v7', version(7, 6));
+    versions.set('v8', version(8, 7));
+    heads[0].headVersionId = 'v8';
+    index.add(version(7, 6), 'main');
+    index.add(version(8, 7), 'main');
+    const all = await index.refresh();
+    expect(all.filter((v) => v.variation === 'main').map((v) => v.number)).toEqual([8, 7, 6, 2, 1]);
+  });
+
+  it('reads a history whose first version came from one that can no longer be listed only once', async () => {
+    const { versions, heads, asked, index } = project();
+    versions.set('v7', version(7, 6));
+    heads.push({ name: 'orphan', headVersionId: 'v7', createdAt: '2026-12-16T08:06:00Z' });
+    await index.refresh();
+    asked.length = 0;
+    await index.refresh();
+    expect(asked).toEqual([]);
+  });
+
+  it('gives an overtaken refresh the current list, not the one from before it', async () => {
+    const { index } = project();
+    const slow = index.refresh();
+    index.add(version(9, null), 'fresh');
+    expect((await slow).map((v) => v.number)).toEqual([9, 5, 4, 3, 2, 1]);
   });
 });

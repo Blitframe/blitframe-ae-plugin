@@ -29,12 +29,17 @@ export type AgentEvent =
 export interface RunHandle {
   done: Promise<void>;
   cancel(): void;
+  // True once the agent has ended its turn, while it may still be closing; a Stop then cuts nothing short.
+  answered?(): boolean;
   // Hands the agent a message while it works, which it reads at its next step; false when this agent can't take one.
   steer?(text: string): boolean;
 }
 
 const SERVER = 'blitframe';
 const LOCAL = 'local';
+
+// Codex gives an MCP tool 60 seconds by default, less than a save that uploads video or a render that is awaited.
+const TOOL_TIMEOUT_SEC = 1800;
 
 export function agentArgs(r: RunRequest): string[] {
   if (!r.model.trim() || /^(default|auto|opus|fable|haiku|sonnet)$/i.test(r.model)) throw new Error('Choose a model before sending.');
@@ -72,8 +77,17 @@ export function agentArgs(r: RunRequest): string[] {
     `mcp_servers.${SERVER}.url="${r.mcpUrl}"`,
     '-c',
     `mcp_servers.${SERVER}.default_tools_approval_mode="approve"`,
+    '-c',
+    `mcp_servers.${SERVER}.tool_timeout_sec=${TOOL_TIMEOUT_SEC}`,
     ...(r.localMcpUrl
-      ? ['-c', `mcp_servers.${LOCAL}.url="${r.localMcpUrl}"`, '-c', `mcp_servers.${LOCAL}.default_tools_approval_mode="approve"`]
+      ? [
+          '-c',
+          `mcp_servers.${LOCAL}.url="${r.localMcpUrl}"`,
+          '-c',
+          `mcp_servers.${LOCAL}.default_tools_approval_mode="approve"`,
+          '-c',
+          `mcp_servers.${LOCAL}.tool_timeout_sec=${TOOL_TIMEOUT_SEC}`,
+        ]
       : []),
     '-m',
     r.model,
@@ -144,9 +158,9 @@ export function parseLine(agent: AgentId, line: string): AgentEvent[] {
   return out;
 }
 
-function isResult(line: string): boolean {
+function endsTurn(line: string): boolean {
   try {
-    return JSON.parse(line).type === 'result';
+    return ['result', 'turn.completed', 'turn.failed'].includes(JSON.parse(line).type);
   } catch {
     return false;
   }
@@ -171,16 +185,25 @@ function friendlyError(message: unknown): string {
 export const userLine = (text: string) => JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n';
 
 // Signing in asks questions and opens the browser, so it runs where the person can answer: a terminal of its own.
-export function openTerminal(node: Pick<NodeApis, 'childProcess' | 'os'>, command: string, args: string[]): void {
-  const line = [command, ...args].map((a) => '"' + a + '"').join(' ');
-  if (node.os.platform() === 'win32') node.childProcess.exec('start "" ' + line, { windowsHide: true });
-  else
-    node.childProcess.execFile('osascript', [
-      '-e',
-      'tell application "Terminal" to do script "' + line.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"',
-      '-e',
-      'tell application "Terminal" to activate',
-    ]);
+export function openTerminal(node: Pick<NodeApis, 'childProcess' | 'os' | 'fs' | 'path' | 'crypto'>, command: string, args: string[]): void {
+  if (node.os.platform() === 'win32') {
+    node.childProcess.exec('start "" ' + [command, ...args].map((a) => '"' + a + '"').join(' '), { windowsHide: true });
+    return;
+  }
+  // Terminal runs a .command file it is handed, which needs no permission for After Effects to control Terminal. The file removes itself.
+  const file = node.path.join(node.os.tmpdir(), 'blitframe-sign-in-' + node.crypto.randomUUID() + '.command');
+  const quote = (a: string) => "'" + a.replace(/'/g, "'\\''") + "'";
+  try {
+    node.fs.writeFileSync(file, '#!/bin/sh\nrm -f -- "$0"\n' + [command, ...args].map(quote).join(' ') + '\n', { mode: 0o700 });
+  } catch {
+    return;
+  }
+  // Were After Effects to mark the files it writes as downloaded, Terminal would refuse to run this one.
+  node.childProcess.execFile('/usr/bin/xattr', ['-d', 'com.apple.quarantine', file], () =>
+    node.childProcess.execFile('open', ['-a', 'Terminal', file], (err) => {
+      if (err) node.fs.rm(file, { force: true }, () => undefined);
+    }),
+  );
 }
 
 // Starts the agent's command line in the project's folder and streams what it does. Cancel ends it and anything it started.
@@ -189,6 +212,8 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
   const child: ChildProcess = node.childProcess.spawn(request.command, agentArgs(request), {
     cwd: request.folder,
     windowsHide: true,
+    // A process group of its own on macOS, so cancel reaches what it started; Windows ends the tree with taskkill.
+    detached: node.os.platform() !== 'win32',
     stdio: [claude ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     env: agentEnv(node),
   });
@@ -197,6 +222,7 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
   let buffer = '';
   let errors = '';
   let failed = false;
+  let answered = false;
   const emit = (e: AgentEvent) => {
     if (e.kind === 'error') {
       if (failed) return;
@@ -214,18 +240,25 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
       buffer = buffer.slice(at + 1);
       if (!line) continue;
       parseLine(request.agent, line).forEach(emit);
-      // Claude waits for more messages until its input closes; the turn is over once it gives its result.
-      if (claude && isResult(line)) child.stdin?.end();
+      if (endsTurn(line)) {
+        answered = true;
+        // Claude waits for more messages until its input closes; the turn is over once it gives its result.
+        if (claude) child.stdin?.end();
+      }
     }
   });
   child.stderr?.on('data', (d: string) => (errors = (errors + d).slice(-4000)));
   let cancelled = false;
+  let exited = false;
+  let closed = false;
   const done = new Promise<void>((resolve) => {
     child.on('error', (err) => {
       emit({ kind: 'error', message: err.message });
       resolve();
     });
+    child.on('exit', () => (exited = true));
     child.on('close', (code) => {
+      closed = true;
       if (code && !cancelled) {
         const last = errors
           .trim()
@@ -242,6 +275,7 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
   if (claude) child.stdin?.write(userLine(request.prompt));
   return {
     done,
+    answered: () => answered,
     steer: (text) => {
       if (!claude || !child.stdin || child.stdin.writableEnded || child.stdin.destroyed) return false;
       child.stdin.write(userLine(text));
@@ -249,10 +283,20 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
     },
     cancel: () => {
       cancelled = true;
-      if (child.pid === undefined) return;
-      if (node.os.platform() === 'win32')
+      // Once everything it started has let go of its output, its number may already belong to another program.
+      if (child.pid === undefined || closed) return;
+      // Windows may give an ended agent's number to another program, and leaves what it started out of reach: only the run is left to end.
+      if (node.os.platform() === 'win32' && exited) {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      } else if (node.os.platform() === 'win32')
         node.childProcess.execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => undefined);
-      else child.kill('SIGTERM');
+      else
+        try {
+          process.kill(-child.pid, 'SIGTERM');
+        } catch {
+          // The group has already ended.
+        }
     },
   };
 }
