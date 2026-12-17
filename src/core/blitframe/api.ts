@@ -2,6 +2,7 @@ import { header, type HttpClient, type HttpResponse } from '../net/http';
 import type {
   LibraryFace,
   CompositionCheck,
+  Folder,
   Multipart,
   Page,
   Project,
@@ -79,10 +80,30 @@ export class BlitframeApi {
     return files.filter((f) => f.kind !== 'font' && !f.fontLicenseRequired).map((f) => f.extension.toLowerCase());
   }
 
-  listProjects(query: { q?: string; exact?: boolean; before?: string | null; limit?: number } = {}, signal?: AbortSignal): Promise<Page<Project>> {
+  listFolders(after: string | null, signal?: AbortSignal): Promise<Page<Folder>> {
+    return this.json('GET', '/folders' + queryString({ after, limit: 1000 }), undefined, { signal });
+  }
+
+  createFolder(name: string, idempotencyKey: string): Promise<Folder> {
+    return this.json('POST', '/folders', { name }, { idempotencyKey });
+  }
+
+  renameFolder(folderId: string, name: string): Promise<Folder> {
+    return this.json('PATCH', '/folders/' + folderId, { name }, {});
+  }
+
+  deleteFolder(folderId: string): Promise<void> {
+    return this.json('DELETE', '/folders/' + folderId, undefined, {});
+  }
+
+  listProjects(
+    query: { q?: string; exact?: boolean; before?: string | null; limit?: number; folderId?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<Page<Project>> {
     return this.json(
       'GET',
-      '/projects' + queryString({ q: query.q, exact: query.exact ? 'true' : undefined, before: query.before, limit: query.limit }),
+      '/projects' +
+        queryString({ q: query.q, exact: query.exact ? 'true' : undefined, before: query.before, limit: query.limit, folderId: query.folderId }),
       undefined,
       { signal },
     );
@@ -98,23 +119,28 @@ export class BlitframeApi {
     fontLicenseAccepted: boolean,
     idempotencyKey: string,
     signal?: AbortSignal,
+    folderId?: string | null,
   ): Promise<CreatedProject> {
     // Get the project id as soon as the import starts, so the gallery can match it to the pending upload.
     const res = await this.send(
       'POST',
       '/projects',
-      { name, zipUploadId, fontLicenseAccepted },
+      { name, zipUploadId, fontLicenseAccepted, folderId: folderId ?? undefined },
       { idempotencyKey, signal, wait: 0, timeoutMs: 120_000 },
     );
     return res.status === 202 ? { import: parse(res) } : { project: parse(res) };
   }
 
-  newProject(name: string, idempotencyKey: string): Promise<Project> {
-    return this.json('POST', '/projects', { name }, { idempotencyKey });
+  newProject(name: string, folderId: string | null, idempotencyKey: string): Promise<Project> {
+    return this.json('POST', '/projects', { name, folderId: folderId ?? undefined }, { idempotencyKey });
   }
 
   renameProject(projectId: string, name: string): Promise<Project> {
     return this.json('PATCH', '/projects/' + projectId, { name }, {});
+  }
+
+  moveProject(projectId: string, folderId: string | null): Promise<Project> {
+    return this.json('PATCH', '/projects/' + projectId, { folderId }, {});
   }
 
   copyProject(name: string, fromVersionId: string, idempotencyKey: string): Promise<Project> {

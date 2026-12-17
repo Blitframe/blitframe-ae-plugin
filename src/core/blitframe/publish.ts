@@ -9,7 +9,8 @@ import type { CompositionCheck, Project, Version, ZipImport } from './types';
 // An exported composition into Blitframe: its package zipped, uploaded, then imported as a new project or as a new version of one.
 
 export type PublishTarget =
-  { kind: 'new'; name: string } | { kind: 'existing'; projectId: string; variation: string; expectedHeadVersionId: string | null };
+  | { kind: 'new'; name: string; folderId?: string | null }
+  | { kind: 'existing'; projectId: string; variation: string; expectedHeadVersionId: string | null };
 
 export type PublishStep = 'zipping' | 'uploading' | 'importing';
 
@@ -159,7 +160,7 @@ export async function publish(
       try {
         if (!started) {
           if (target.kind === 'new') {
-            const created = await api.createProject(target.name, upload.id, options.fontLicenseAccepted, key, signal);
+            const created = await api.createProject(target.name, upload.id, options.fontLicenseAccepted, key, signal, target.folderId);
             if (created.project) {
               if (!created.project.headVersionId) throw new ApiError(500, 'no_version', 'Blitframe made the project without a version.');
               return { projectId: created.project.id, version: await api.getVersion(created.project.headVersionId, signal) };

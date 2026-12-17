@@ -11,6 +11,11 @@ export interface Page<T> {
   next: string | null;
 }
 
+export interface Folder {
+  id: string;
+  name: string;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -18,6 +23,7 @@ export interface Project {
   headVersionId: string | null;
   renderable: boolean | null;
   copiedFromVersionId: string | null;
+  folderId?: string | null;
   thumbnailUrl?: string | null;
   width?: number | null;
   height?: number | null;

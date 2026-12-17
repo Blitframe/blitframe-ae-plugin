@@ -259,6 +259,63 @@ const SCREENS: Screen[] = [
     },
   },
   {
+    name: 'projects',
+    state: 'blitframe&tab=blitframe&home=projects&loose=1',
+    reach: async (page) => {
+      await page.locator('[data-project-card="loose"]').waitFor();
+    },
+  },
+  {
+    name: 'projects-refused',
+    state: 'blitframe&tab=blitframe&home=projects&loose=1&foldersRefused=1',
+    reach: async (page) => {
+      await page.locator('[data-home-unsorted]').waitFor();
+      await page.locator('[data-ad-card]').first().waitFor();
+    },
+  },
+  {
+    name: 'projects-menu',
+    state: 'blitframe&tab=blitframe&home=projects',
+    reach: async (page) => {
+      await page.locator('[data-project-more]').first().click();
+      await page.locator('[data-project-menu]').waitFor();
+    },
+  },
+  {
+    name: 'projects-empty',
+    state: 'blitframe&tab=blitframe&home=projects&ads=none',
+    reach: async (page) => {
+      await page.locator('[data-projects-empty]').waitFor();
+    },
+  },
+  {
+    name: 'projects-new',
+    state: 'blitframe&tab=blitframe&home=projects',
+    reach: async (page) => {
+      await page.locator('[data-projects-new]').click();
+      await page.locator('[data-new-project-name]').fill('Summer campaign');
+    },
+  },
+  {
+    name: 'projects-loose-picked',
+    state: 'blitframe&tab=blitframe&home=loose',
+    reach: async (page) => {
+      await page.locator('[data-ad-check]').first().check();
+      await page.locator('[data-home-picked]').waitFor();
+    },
+  },
+  {
+    name: 'projects-move',
+    state: 'blitframe&tab=blitframe&home=loose',
+    reach: async (page) => {
+      await page.locator('[data-ad-check]').first().check();
+      await page.locator('[data-home-picked]').waitFor();
+      await page.locator('[data-picked-move]').click();
+      await page.locator('[data-move-to="new"]').click();
+      await page.locator('[data-move-new-name]').waitFor();
+    },
+  },
+  {
     name: 'blitframe-ad-suggest',
     state: 'blitframe&tab=blitframe&linked=1&agents=ready&ad=2',
     reach: async (page) => {

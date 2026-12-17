@@ -22,7 +22,7 @@ import type { ProjectCheck, ProjectCheckFailure } from '../core/project/reader';
 import type { FetchProgress } from '../core/blitframe/fetch';
 import type { CompositionCheck } from '../core/blitframe/types';
 import type { FontFile, PublishProgress, PublishTarget, Published } from '../core/blitframe/publish';
-import type { LibraryFace, Page, Project, Render, Usage, Variation, VariationBatch, Version } from '../core/blitframe/types';
+import type { Folder, LibraryFace, Page, Project, Render, Usage, Variation, VariationBatch, Version } from '../core/blitframe/types';
 import type { KeyValueStore } from '../core/store';
 
 // Everything the screens use, behind one object: in After Effects it is built from CEP and the panel's Node (platform/cep.ts), in a
@@ -70,8 +70,16 @@ export interface ConnectionApi {
 export interface BlitframeService {
   attachmentExtensions(signal?: AbortSignal): Promise<string[]>;
   listFonts(q: string, after: string | null, signal?: AbortSignal): Promise<Page<LibraryFace>>;
-  listProjects(query: { q?: string; exact?: boolean; limit?: number; before?: string | null }, signal?: AbortSignal): Promise<Page<Project>>;
-  createProject(name: string): Promise<Project>;
+  listFolders(signal?: AbortSignal): Promise<Folder[]>;
+  createFolder(name: string): Promise<Folder>;
+  renameFolder(folderId: string, name: string): Promise<Folder>;
+  deleteFolder(folderId: string): Promise<void>;
+  moveProject(projectId: string, folderId: string | null): Promise<Project>;
+  listProjects(
+    query: { q?: string; exact?: boolean; limit?: number; before?: string | null; folderId?: string | null },
+    signal?: AbortSignal,
+  ): Promise<Page<Project>>;
+  createProject(name: string, folderId: string | null): Promise<Project>;
   getProject(projectId: string, signal?: AbortSignal): Promise<Project>;
   renameProject(projectId: string, name: string): Promise<Project>;
   // A new ad that starts from the version's files, without its history.

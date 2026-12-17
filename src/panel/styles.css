@@ -1767,6 +1767,44 @@ main {
   margin: 0;
   font-size: 16px;
 }
+.home-crumb {
+  flex: none;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 0 8px -4px;
+}
+.home-crumb h1 {
+  min-width: 0;
+  margin: 0;
+  font-size: 16px;
+}
+.home-unsorted {
+  flex: none;
+  margin: 0 0 10px;
+}
+.home-picked {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 0 12px;
+  padding: 6px 6px 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.home-picked-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
 .home-search {
   position: relative;
   flex: 1;
@@ -2015,6 +2053,43 @@ div.ad-card:hover {
   right: 4px;
   bottom: 34px;
   width: 180px;
+}
+.ad-thumb .ad-check {
+  position: absolute;
+  right: 6px;
+  top: 6px;
+  margin: 0;
+  opacity: 0;
+}
+.ad-card:hover .ad-check,
+.ad-thumb .ad-check:focus-visible,
+.home[data-picking] .ad-check {
+  opacity: 1;
+}
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(180px, 100%), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+.project-cover > .ico {
+  width: 24px;
+  height: 24px;
+}
+.project-cover[data-covers='2'],
+.project-cover[data-covers='3'],
+.project-cover[data-covers='4'] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 1px;
+}
+.project-cover[data-covers='2'] img,
+.project-cover[data-covers='3'] img,
+.project-cover[data-covers='4'] img {
+  position: static;
+  min-height: 0;
+  object-fit: cover;
 }
 .ad-card.uploading {
   border-style: dashed;

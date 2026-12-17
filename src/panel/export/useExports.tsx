@@ -29,7 +29,7 @@ interface FontsAsk {
 }
 
 export type Link = { versionName?: string } & (
-  { kind: 'new'; name: string } | { kind: 'existing'; projectId: string; projectName: string; variation: string }
+  { kind: 'new'; name: string; folderId?: string | null } | { kind: 'existing'; projectId: string; projectName: string; variation: string }
 );
 
 const STEP: Record<string, string> = { zipping: 'Packing', uploading: 'Uploading', importing: 'Blitframe is importing it' };
@@ -198,7 +198,7 @@ export function useExports(
     const item = items.current[index];
     const target: PublishTarget =
       link.kind === 'new'
-        ? { kind: 'new', name: link.name }
+        ? { kind: 'new', name: link.name, folderId: link.folderId }
         : { kind: 'existing', projectId: link.projectId, variation: link.variation, expectedHeadVersionId: null };
     update(index, { step: 'Checking your plan', fraction: null, importing: false, projectId: undefined });
     const refused = await planRefuses(item.jsonPath, 0, signal);

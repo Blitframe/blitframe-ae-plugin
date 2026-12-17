@@ -23,6 +23,7 @@ import { Connection } from '../core/auth/session';
 import { BlitframeApi } from '../core/blitframe/api';
 import { fetchVersion, importFolder } from '../core/blitframe/fetch';
 import { checkComposition, ImportInterrupted, publish, type Published } from '../core/blitframe/publish';
+import { everyPage, looseProjects } from '../core/blitframe/folders';
 import { processImage } from '../core/exporter/images';
 import { ExporterSession, type ExporterHost } from '../core/exporter/session';
 import { restoreAll } from '../core/expressions/native';
@@ -239,8 +240,21 @@ export async function createCepServices(): Promise<Services> {
     blitframe: {
       attachmentExtensions: (signal) => connection.active.api.attachmentExtensions(signal),
       listFonts: (q, after, signal) => connection.active.api.listFonts(q, after, signal),
-      listProjects: (query, signal) => connection.active.api.listProjects({ limit: 50, ...query }, signal),
-      createProject: (name) => connection.active.api.newProject(name, node.crypto.randomUUID()),
+      listFolders: (signal) => {
+        const { api } = connection.active;
+        return everyPage((after) => api.listFolders(after, signal));
+      },
+      createFolder: (name) => connection.active.api.createFolder(name, node.crypto.randomUUID()),
+      renameFolder: (folderId, name) => connection.active.api.renameFolder(folderId, name),
+      deleteFolder: (folderId) => connection.active.api.deleteFolder(folderId),
+      moveProject: (projectId, folderId) => connection.active.api.moveProject(projectId, folderId),
+      listProjects: ({ folderId, ...query }, signal) => {
+        const { api } = connection.active;
+        return folderId === null
+          ? looseProjects((q, s) => api.listProjects(q, s), query, signal)
+          : api.listProjects({ limit: 50, ...query, folderId }, signal);
+      },
+      createProject: (name, folderId) => connection.active.api.newProject(name, folderId, node.crypto.randomUUID()),
       getProject: (projectId, signal) => connection.active.api.getProject(projectId, signal),
       renameProject: (projectId, name) => connection.active.api.renameProject(projectId, name),
       copyProject: (name, fromVersionId) => connection.active.api.copyProject(name, fromVersionId, node.crypto.randomUUID()),
