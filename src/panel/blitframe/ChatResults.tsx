@@ -19,10 +19,28 @@ export interface ChatSelection {
 }
 
 // Keep just the batch id until it finishes. Reopening a project resumes the wait.
-function Pending({ id, project, chatKey, chats, refresh }: { id: string; project: string; chatKey: string; chats: Chats; refresh: () => void }) {
+function Pending({
+  id,
+  project,
+  chatKey,
+  chats,
+  refresh,
+  render,
+}: {
+  id: string;
+  project: string;
+  chatKey: string;
+  chats: Chats;
+  refresh: () => void;
+  render: (versionId: string) => void;
+}) {
   const { blitframe } = useServices();
   const [progress, setProgress] = useState('');
   const [failure, setFailure] = useState('');
+  const renderNow = useRef(render);
+  useEffect(() => {
+    renderNow.current = render;
+  });
   useEffect(() => {
     if (failure) return;
     const controller = new AbortController();
@@ -33,6 +51,9 @@ function Pending({ id, project, chatKey, chats, refresh }: { id: string; project
         if (signal.aborted) return;
         if (finished(batch)) {
           chats.batchFinished(chatKey, id, batch);
+          const heads = batch.variations.flatMap((v) => (v.status === 'succeeded' && v.headVersionId ? [v.headVersionId] : []));
+          // ponytail: up to ten new variations get their videos; a bigger batch, which can be a thousand, waits for a click.
+          if (heads.length <= 10) heads.forEach((head) => renderNow.current(head));
           refresh();
           return;
         }
@@ -118,7 +139,7 @@ export function ChatResults({
   return (
     <div className="chat-results" data-chat-results>
       {results.pending.map((id) => (
-        <Pending key={id} id={id} project={project} chats={chats} chatKey={chatKey} refresh={selection.refresh} />
+        <Pending key={id} id={id} project={project} chats={chats} chatKey={chatKey} refresh={selection.refresh} render={selection.renders.render} />
       ))}
       {results.failed > 0 && <span className="muted">{count(results.failed, 'version')} could not be created.</span>}
       {items.length > 0 && (

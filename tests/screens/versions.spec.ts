@@ -103,13 +103,25 @@ test('versions load continuously and retain the selected preview', async ({ page
   expect(errors).toEqual([]);
 });
 
-test('a batch waits, then lists its versions without rendering them', async ({ page }) => {
-  const { errors, renders } = await open(page, 'batch=10&noVideo=1&pendingBatch=1');
-  await send(page, 'Make 10 looks');
+test('a few variations get their videos, and a big batch waits for a click', async ({ page }) => {
+  const few = await open(page, 'batch=3&noVideo=1');
+  await send(page, 'Make 3 looks');
+  await expect(page.locator('.result-grid button')).toHaveCount(3, { timeout: 15_000 });
+  await expect.poll(() => new Set(few.renders).size).toBe(3);
+  const many = await open(page, 'batch=24&noVideo=1');
+  await send(page, 'Make 24 looks');
+  await expect(page.locator('[data-chat-results]')).toContainText('24 versions', { timeout: 15_000 });
+  await page.waitForTimeout(2000);
+  expect(many.renders).toEqual([]);
+});
+
+test('a big batch waits, then lists its versions without rendering them', async ({ page }) => {
+  const { errors, renders } = await open(page, 'batch=12&noVideo=1&pendingBatch=1');
+  await send(page, 'Make 12 looks');
   const pending = page.locator('[data-chat-results] [role="status"]');
-  await expect(pending).toContainText('3 of 10 ready');
+  await expect(pending).toContainText('3 of 12 ready');
   const grid = page.locator('.result-grid');
-  await expect(grid.locator('button')).toHaveCount(10);
+  await expect(grid.locator('button')).toHaveCount(12);
   await expect(grid.locator('[data-no-thumb]').first()).toHaveText('No thumbnail');
   const choice = grid.getByRole('button', { name: 'Select V17 · V13-look-004 in Versions' });
   await choice.click();
@@ -147,7 +159,7 @@ test('an AE upload continues the selected version', async ({ page }) => {
   await expect(row(page, 26)).toContainText('V13-sunset', { timeout: 15_000 });
   await expect(page.locator('[data-chat-version="26"]')).toContainText('V13-sunset');
   await expect(row(page, 13)).toBeVisible();
-  expect(renders).toEqual([]);
+  await expect.poll(() => renders).toEqual(['mock create render v-26']);
   expect(errors).toEqual([]);
 });
 
