@@ -304,6 +304,14 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     imports.clear();
   };
 
+  const renderNew = (projectId: string, ids: string[]) =>
+    void Promise.allSettled(
+      ids.map(async (id) => {
+        const { items } = await services.blitframe.listRenders(projectId, undefined, id);
+        if (!items.some((r) => r.format !== 'frames' && r.status !== 'failed')) await services.blitframe.render(id);
+      }),
+    ).then(refreshHistory);
+
   const ended = async (a: AdRef, made: Results, unsure: string[], before: number): Promise<Results> => {
     if (deleted.current.has(a.projectId)) return { ...made, variations: [], versions: [], pending: [], failed: 0 };
     const index = indexOf(a.projectId);
@@ -319,16 +327,12 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       versions: [...made.versions, ...found.map((v) => ({ id: v.id, number: v.number, message: v.message, variation: v.variation }))],
     };
     const { finals } = split(group, (id) => index.get(id));
-    // Each version the agent saved gets its video; the versions of a variation batch, which can be a thousand, wait for a click.
-    const saved = new Set(group.versions.map((v) => v.id));
-    void Promise.allSettled(
-      finals
-        .filter((v) => saved.has(v.id) && index.get(v.id)?.renderable !== false)
-        .map(async (v) => {
-          const { items } = await services.blitframe.listRenders(a.projectId, undefined, v.id);
-          if (!items.some((r) => r.format !== 'frames' && r.status !== 'failed')) await services.blitframe.render(v.id);
-        }),
-    ).then(refreshHistory);
+    // ponytail: a turn's versions get their videos when it made up to ten; a bigger batch, which can be a thousand, waits for a click.
+    if (finals.length <= 10)
+      renderNew(
+        a.projectId,
+        finals.filter((v) => index.get(v.id)?.renderable !== false).map((v) => v.id),
+      );
     refreshHistory();
     const newest = finals[finals.length - 1];
     if (!newest) return group;
@@ -512,6 +516,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     if (task.to.kind === 'existing') chats.recordVersion(conversationKey(workspaceId, a), a, { ...v, from: task.from });
     setHomeTick((t) => t + 1);
     setVersionsTick((t) => t + 1);
+    if (v.renderable !== false) renderNew(a.projectId, [v.id]);
     if (here) {
       if (task.to.kind === 'new') openAd(a);
       setVersions({ key: conversationKey(workspaceId, a), all, complete: true, failed: false });
