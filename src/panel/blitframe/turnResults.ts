@@ -66,7 +66,9 @@ export class TurnResults {
     this.tools.set(id, { kind, variation, from });
   }
   failed(id: string) {
+    const tool = this.tools.get(id);
     this.tools.delete(id);
+    if (tool?.kind === 'edit_project') this.unread.add(tool.variation);
   }
   done(id: string, text: string) {
     const tool = this.tools.get(id);

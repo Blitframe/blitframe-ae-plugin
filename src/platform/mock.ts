@@ -3,7 +3,7 @@ import type { ConnectionState } from '../core/auth/session';
 import type { Identity } from '../core/auth/oidc';
 import type { ExportProgress, ExportResult, FontsQuestion } from '../core/exporter/session';
 import type { Finding } from '../core/findings';
-import { claudeDiscovery, codexCatalog } from '../core/agent/models';
+import { claudeDiscovery, codexDiscovery } from '../core/agent/models';
 import { History } from '../core/history';
 import type { Project, Render, VariationBatch, Version } from '../core/blitframe/types';
 import { ApiError } from '../core/blitframe/api';
@@ -1019,7 +1019,11 @@ export function createMockServices(params: URLSearchParams): Services {
                 supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
               })),
             )
-          : { models: codexCatalog([{ slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' }]), outdated: false },
+          : codexDiscovery([
+              params.has('oldCodex')
+                ? { slug: 'gpt-5.5', display_name: 'GPT-5.5', visibility: 'list' }
+                : { slug: 'gpt-6.3-astra', display_name: 'GPT-6.3 Astra', visibility: 'list' },
+            ]),
     // A chat turn through Blitframe's MCP tools: read the version, make a new one, answer.
     runAgent: (request, report) => {
       let cancelled = false;

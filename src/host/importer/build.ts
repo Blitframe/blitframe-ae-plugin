@@ -177,7 +177,13 @@ function importGradientShapeLayer(comp: CompItem, layerData: Lottie, frameRate: 
     }
     return null;
   } finally {
-    if (single) removeGradientSeedLayers(single);
+    if (single) {
+      try {
+        removeGradientSeedLayers(single);
+      } catch (e) {
+        // a seed layer that will not go stays in the import folder
+      }
+    }
   }
 }
 
@@ -376,7 +382,7 @@ export function importLottie(payload: ImportPayload): ImportResult {
           for (var li = 0; li < asset.layers.length; li++) {
             if (asset.layers[li].op > maxOp) maxOp = asset.layers[li].op;
           }
-          var compDur = maxOp > 0 ? Math.min(maxOp / compFr, MAX_COMP_SECONDS) : 10;
+          var compDur = maxOp > 0 ? Math.min(maxOp / frameRate, MAX_COMP_SECONDS) : 10;
           logger.log('  [Precomp ' + asset.id + '] ' + precompName + ' (' + compW + 'x' + compH + ' @' + compFr + 'fps)');
           var newComp = project.items.addComp(precompName, compW, compH, 1, compDur, compFr);
           newComp.parentFolder = rootFolder;
@@ -401,12 +407,21 @@ export function importLottie(payload: ImportPayload): ImportResult {
     }
 
     // 3. The main comp.
-    var duration = (data.op - data.ip) / frameRate;
+    // Layer and key times count from frame 0, so the comp runs to op and ip only starts the work area.
+    var duration = Math.min(data.op / frameRate, MAX_COMP_SECONDS);
     if (isNaN(duration) || duration <= 0) duration = 10;
 
     var compName = data.nm || 'Blitframe import';
     var mainComp = project.items.addComp(compName, data.w || 1920, data.h || 1080, 1, duration, frameRate);
     mainComp.parentFolder = rootFolder;
+    if (data.ip > 0 && data.ip / frameRate < duration) {
+      try {
+        mainComp.workAreaStart = data.ip / frameRate;
+        mainComp.workAreaDuration = duration - data.ip / frameRate;
+      } catch (e) {
+        // the work area stays the whole comp
+      }
+    }
 
     // 4. Fill it.
     processLayers(mainComp, data.layers, assetMap, frameRate, logger, payload.seedPath);
@@ -471,8 +486,12 @@ function reportGroupExpressionErrors(group: AeProperty, logger: ImportLogger): v
 
 function reportExpressionErrors(logger: ImportLogger): void {
   for (var i = 0; i < expressionLayers.length; i++) {
-    logger.context = { comp: expressionLayers[i].containingComp.name, layer: expressionLayers[i].name };
-    reportGroupExpressionErrors(expressionLayers[i], logger);
+    try {
+      logger.context = { comp: expressionLayers[i].containingComp.name, layer: expressionLayers[i].name };
+      reportGroupExpressionErrors(expressionLayers[i], logger);
+    } catch (e) {
+      continue;
+    }
   }
 }
 
@@ -685,7 +704,11 @@ function applyLayerProperties(
   }
 
   if (layerData.mb === true || layerData.mb === 1) {
-    aeLayer.motionBlur = false;
+    try {
+      aeLayer.motionBlur = false;
+    } catch (e) {
+      // a layer without the switch has no motion blur to turn off
+    }
     if (logger) logger.log('  [Warn] Motion blur is not rendered by Blitframe; imported switched off');
   }
 

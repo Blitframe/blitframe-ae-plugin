@@ -72,7 +72,11 @@ export class VersionIndex {
     } while (after);
     heads.sort(oldestFirst);
     const apply = (failed: number) => {
-      if (turn < this.applied) return this.all;
+      if (turn < this.applied) {
+        const held = new Set(this.heads.map((h) => h.name));
+        this.heads = [...this.heads, ...heads.filter((h) => !held.has(h.name))].sort(oldestFirst);
+        return this.compute();
+      }
       this.applied = turn;
       this.heads = heads;
       this.failed = failed;
@@ -104,9 +108,18 @@ export class VersionIndex {
     return apply(failed);
   }
 
+  // The oldest version each listing reached: its parent, if it names one, cannot be listed.
+  private readonly ended = new Set<string>();
+
   private settled(id: string): boolean {
-    const version = this.known.get(id);
-    return !!version && (!version.parentVersionId || this.known.has(version.parentVersionId));
+    const seen = new Set<string>();
+    for (let at: string | null = id; at; at = this.known.get(at)!.parentVersionId) {
+      if (!this.known.has(at)) return false;
+      if (this.ended.has(at)) break;
+      if (seen.has(at)) break;
+      seen.add(at);
+    }
+    return true;
   }
 
   private async walk(head: Variation, limit: number, signal?: AbortSignal) {
@@ -117,6 +130,7 @@ export class VersionIndex {
       stopped(signal);
       if (!before && page.items[0]) head.headVersionId = page.items[0].id;
       const at = page.items.findIndex((v) => this.settled(v.id));
+      if (at < 0 && !page.next && page.items.length) this.ended.add(page.items[page.items.length - 1].id);
       found.push(...(at < 0 ? page.items : page.items.slice(0, at)));
       before = page.next;
       limit = 200;

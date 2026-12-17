@@ -438,6 +438,7 @@ function addShapeStroke(targetGroup: AeProperty, shapeItem: Lottie, frameRate: n
 
   if (shapeItem.d && shapeItem.d.length > 0) {
     applyStrokeDashes(stroke, shapeItem.d, frameRate, logger);
+    if (logger) logger.log('    [Warn] Stroke dashes are not rendered by Blitframe; it draws a solid line');
   }
 
   applyShapeBlendMode(shapeItem.bm, logger);

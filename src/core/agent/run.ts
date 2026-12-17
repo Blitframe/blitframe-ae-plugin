@@ -38,6 +38,9 @@ export interface RunHandle {
 const SERVER = 'blitframe';
 const LOCAL = 'local';
 
+// Codex gives an MCP tool 60 seconds by default, less than a save that uploads video or a render that is awaited.
+const TOOL_TIMEOUT_SEC = 1800;
+
 export function agentArgs(r: RunRequest): string[] {
   if (!r.model.trim() || /^(default|auto|opus|fable|haiku|sonnet)$/i.test(r.model)) throw new Error('Choose a model before sending.');
   if (r.agent === 'claude') {
@@ -74,8 +77,17 @@ export function agentArgs(r: RunRequest): string[] {
     `mcp_servers.${SERVER}.url="${r.mcpUrl}"`,
     '-c',
     `mcp_servers.${SERVER}.default_tools_approval_mode="approve"`,
+    '-c',
+    `mcp_servers.${SERVER}.tool_timeout_sec=${TOOL_TIMEOUT_SEC}`,
     ...(r.localMcpUrl
-      ? ['-c', `mcp_servers.${LOCAL}.url="${r.localMcpUrl}"`, '-c', `mcp_servers.${LOCAL}.default_tools_approval_mode="approve"`]
+      ? [
+          '-c',
+          `mcp_servers.${LOCAL}.url="${r.localMcpUrl}"`,
+          '-c',
+          `mcp_servers.${LOCAL}.default_tools_approval_mode="approve"`,
+          '-c',
+          `mcp_servers.${LOCAL}.tool_timeout_sec=${TOOL_TIMEOUT_SEC}`,
+        ]
       : []),
     '-m',
     r.model,

@@ -42,9 +42,19 @@ function latest(models: AgentModel[]) {
   return [...families.values()];
 }
 
-function offered(family: string, major: number, minor: number): boolean {
-  if (family === 'fable') return true;
-  return family === 'opus' && (major > 5 || (major === 5 && minor >= 5));
+// The oldest release offered of each line the panel knows. A line that is not here is new, and offered whatever its version.
+const OLDEST = new Map<string, [major: number, minor: number]>([
+  ['opus', [5, 5]],
+  ['sonnet', [5, 5]],
+  ['fable', [5, 2]],
+  ['gpt', [6, 0]],
+]);
+// Lines below Sonnet and below Sol, never offered whatever their version.
+const TOO_SMALL = /^(haiku|luna|terra)$/;
+
+function offered(line: string, major: number, minor: number): boolean {
+  const oldest = OLDEST.get(line);
+  return !oldest || major > oldest[0] || (major === oldest[0] && minor >= oldest[1]);
 }
 
 export function claudeCatalog(entries: ClaudeEntry[]): AgentModel[] {
@@ -55,7 +65,7 @@ export function claudeCatalog(entries: ClaudeEntry[]): AgentModel[] {
       const match = /^claude-([a-z][a-z0-9-]*?)-(\d+)(?:-(\d{1,3}))?(?:-\d{8})?$/i.exec(id);
       if (!match) return [];
       const family = match[1].toLowerCase();
-      if (!offered(family, Number(match[2]), Number(match[3] ?? 0))) return [];
+      if (TOO_SMALL.test(family) || !offered(family, Number(match[2]), Number(match[3] ?? 0))) return [];
       const name = family[0].toUpperCase() + family.slice(1) + ' ' + match[2] + (match[3] ? '.' + match[3] : '');
       return [{ id, family, name, note: m.description ?? '', efforts: m.supportedEffortLevels ?? [] }];
     }),
@@ -69,16 +79,27 @@ export function claudeDiscovery(entries: ClaudeEntry[]): ModelDiscovery {
 
 export function codexCatalog(entries: CodexEntry[]): AgentModel[] {
   return latest(
-    entries
-      .filter((m) => m.visibility === 'list' && m.slug && !/^(auto|default)$/i.test(m.slug))
-      .map((m) => ({
-        id: m.slug,
-        family: m.slug.replace(/^gpt-\d+(?:\.\d+)?(?=-|$)/, 'gpt'),
-        name: m.display_name || m.slug,
-        note: m.description ?? '',
-        efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort),
-      })),
+    entries.flatMap((m) => {
+      if (m.visibility !== 'list' || !m.slug || /^(auto|default)$/i.test(m.slug)) return [];
+      const version = /^gpt-(\d+)(?:\.(\d+))?/.exec(m.slug);
+      if (m.slug.split('-').some((part) => TOO_SMALL.test(part)) || (version && !offered('gpt', Number(version[1]), Number(version[2] ?? 0))))
+        return [];
+      return [
+        {
+          id: m.slug,
+          family: m.slug.replace(/^gpt-\d+(?:\.\d+)?(?=-|$)/, 'gpt'),
+          name: m.display_name || m.slug,
+          note: m.description ?? '',
+          efforts: (m.supported_reasoning_levels ?? []).map((l) => l.effort),
+        },
+      ];
+    }),
   );
+}
+
+export function codexDiscovery(entries: CodexEntry[]): ModelDiscovery {
+  const models = codexCatalog(entries);
+  return { models, outdated: entries.length > 0 && !models.length };
 }
 
 type Runtime = Pick<NodeApis, 'childProcess' | 'os' | 'path'>;
@@ -114,7 +135,7 @@ export async function discoverModels(node: Runtime, agent: AgentInfo): Promise<M
         try {
           if (!claude) {
             const data = JSON.parse(String(stdout));
-            return resolve({ models: codexCatalog(data.models ?? data), outdated: false });
+            return resolve(codexDiscovery(data.models ?? data));
           }
           for (const line of String(stdout).split('\n')) {
             if (!line.startsWith('{')) continue;

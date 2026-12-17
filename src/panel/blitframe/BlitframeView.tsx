@@ -308,8 +308,12 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     if (deleted.current.has(a.projectId)) return { ...made, variations: [], versions: [], pending: [], failed: 0 };
     const index = indexOf(a.projectId);
     const all = await index.refresh().catch(() => index.all);
-    const known = new Set([...made.versions.map((v) => v.id), ...made.variations.map((v) => v.headVersionId)]);
-    const found = before ? all.filter((v) => v.number > before && unsure.includes(v.variation) && !known.has(v.id)) : [];
+    const known = new Set([
+      ...made.versions.map((v) => v.id),
+      ...made.variations.map((v) => v.headVersionId),
+      ...chats.recorded(conversationKey(workspaceId, a)),
+    ]);
+    const found = all.filter((v) => v.number > before && unsure.includes(v.variation) && !known.has(v.id));
     const group = {
       ...made,
       versions: [...made.versions, ...found.map((v) => ({ id: v.id, number: v.number, message: v.message, variation: v.variation }))],
@@ -320,15 +324,16 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     if (!newest) return group;
     setHomeTick((t) => t + 1);
     const one = finals.length === 1;
-    const text = one ? 'Version ' + newest.number + ' ready' : finals.length + ' versions ready';
+    const named = one && newest.number ? 'Version ' + newest.number : one ? 'A new version' : '';
+    const text = one ? named + ' ready' : finals.length + ' versions ready';
     if (sameAd(adRef.current, a)) {
       setVersions({ key: conversationKey(workspaceId, a), all, complete: true, failed: index.failed > 0 });
       setHistoryReset((n) => n + 1);
       setSelected({ id: newest.id, play: true });
-      notify(one ? 'Version ' + newest.number + ' is ready' : finals.length + ' versions are ready');
+      notify(one ? named + ' is ready' : finals.length + ' versions are ready');
     } else {
       setFresh((f) => ({ ...f, [a.projectId]: { text, ad: a } }));
-      notify(one ? 'Version ' + newest.number + ' of ' + a.name + ' is ready' : finals.length + ' versions of ' + a.name + ' are ready', {
+      notify(one ? named + ' of ' + a.name + ' is ready' : finals.length + ' versions of ' + a.name + ' are ready', {
         action: { label: 'Open', run: () => openAd(a) },
       });
     }
@@ -359,13 +364,17 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   const pickResult = (id: string) => {
     if (!rowsById.has(id)) {
-      notify(currentVersions?.complete ? 'That version is no longer in this composition.' : 'Versions are still loading.');
+      notify(
+        indexOf(projectId).get(id)
+          ? 'A later version replaced that one in the Versions list.'
+          : currentVersions?.complete && !currentVersions.failed
+            ? 'That version is no longer in this composition.'
+            : 'Versions are still loading.',
+      );
       return;
     }
     setSelected({ id, play: false, pinned: true });
-    const row = side.current?.querySelector<HTMLElement>('[data-version="' + rowsById.get(id)!.number + '"]');
-    if (row) row.scrollIntoView({ block: 'nearest' });
-    else setHistoryReset((n) => n + 1);
+    setHistoryReset((n) => n + 1);
   };
   const baseFor = (a: AdRef, picked?: VersionRow) => async () => {
     const index = indexOf(a.projectId);
@@ -411,7 +420,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     setSuggested(ad && project!.project && pick && !mine.some((m) => m.a.projectId === ad.projectId) ? pick.a : null);
   }
 
-  const openVersion = (v: VersionRow, replace: boolean) => {
+  const openVersion = (v: ListedVersion, replace: boolean) => {
     if (!ad || opening.current.has(v.id)) return;
     opening.current.add(v.id);
     const a = { ...ad, variation: v.variation };
@@ -464,6 +473,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     setTasks((all) => all.filter((u) => u.ad !== task.ad));
     const a = published && { ...task.ad, projectId: published.projectId };
     const here = sameAd(adRef.current, task.ad);
+    const listed = a && published && task.workspaceId === workspaceId ? indexOf(a.projectId).add(published.version, a.variation) : null;
     chats.finishUpload(
       conversationKey(task.workspaceId, task.ad),
       task.to.kind === 'new',
@@ -482,13 +492,13 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     );
     if (task.to.kind === 'new' && here && !a) goHome();
     if (task.workspaceId !== workspaceId) return;
-    if (!published || !a) {
+    if (!published || !a || !listed) {
       setHomeTick((t) => t + 1);
       notify(task.status.text === 'Check upload status' ? 'Upload dismissed. Check Compositions for the result.' : 'Upload cancelled');
       return;
     }
     const v = published.version;
-    const all = indexOf(a.projectId).add(v, a.variation);
+    const all = listed;
     if (task.to.kind === 'existing') chats.recordVersion(conversationKey(workspaceId, a), a, { ...v, from: task.from });
     setHomeTick((t) => t + 1);
     setVersionsTick((t) => t + 1);
@@ -1022,9 +1032,15 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
                 baseFor={baseFor}
                 onFirstMessage={(text) => ad.name === UNTITLED && void rename(nameFrom(text), ad)}
                 onOpenVersion={(id, replace) => {
-                  const v = rowsById.get(id);
+                  const v = rowsById.get(id) ?? indexOf(projectId).get(id);
                   if (v) openVersion(v, replace);
-                  else notify('That version is no longer in this composition.', { error: true });
+                  else
+                    notify(
+                      currentVersions?.complete && !currentVersions.failed
+                        ? 'That version is no longer in this composition.'
+                        : 'Versions are still loading.',
+                      { error: true },
+                    );
                 }}
               />
             </div>

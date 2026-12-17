@@ -434,8 +434,7 @@ test('a missing local font offers a searchable library and records the chosen re
   await expect(pick).toContainText('Inter Bold');
   await expect(pick).toBeFocused();
   await page.getByRole('button', { name: 'Use replacement' }).click();
-  await expect(page.locator('.font-warning')).toContainText('Inter Bold');
-  expect(sent).toEqual([{ accepted: false, files: [], replacements: { 'Brand-Bold': 'inter-bold' } }]);
+  await expect.poll(() => sent).toEqual([{ accepted: false, files: [], replacements: { 'Brand-Bold': 'inter-bold' } }]);
 });
 
 test('mixed fonts send only the approved file and replace the unavailable one', async ({ page }) => {
@@ -1030,6 +1029,14 @@ test('one menu chooses the agent, model and effort, and the chip names the agent
   await expect(page.locator('[data-chat-agent]')).toHaveText('Claude · Opus 5.5');
 });
 
+test('effort is Medium until another is picked', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready&ad=1');
+  await page.locator('[data-chat-agent]').click();
+  await expect(page.locator('[data-pick-effort="medium"]')).toHaveAttribute('aria-checked', 'true');
+  await page.locator('[data-pick-effort="high"]').click();
+  await expect(page.locator('[data-pick-effort="medium"]')).toHaveAttribute('aria-checked', 'false');
+});
+
 test("the agent's error shows in the chat", async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&linked=1&agents=ready&chat=fails&ad=1');
   await page.locator('[data-chat-input]').fill('Hello');
@@ -1470,22 +1477,19 @@ test('large local composition picker lists everything and never sends a selectio
   await expect(dialog.locator('[data-upload-send]')).toBeEnabled();
   await expect(dialog.locator('[data-version-name]')).toHaveValue(/v60$/);
 });
-test('first use requires a specific model and keeps a draft until one is chosen', async ({ page }) => {
+test('first use starts on Opus and Astra at medium effort, and keeps a model the person picks', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&firstModel=1', { width: 360, height: 580 });
-  const input = page.locator('[data-chat-input]');
-  await input.fill('Keep this request');
-  await expect(page.locator('[data-chat-send]')).toBeDisabled();
-  await input.press('Enter');
-  await expect(page.locator('[data-pick-model]')).toHaveText(['Opus 5.5', 'Fable 5.2']);
-  await expect(input).toHaveValue('Keep this request');
-  await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(0);
-  await page.locator('[data-pick-model="claude-fable-5-2"]').click();
+  await page.locator('[data-chat-input]').fill('Keep this request');
+  await expect(page.locator('[data-chat-agent]')).toHaveText('Claude · Opus 5.5');
   await expect(page.locator('[data-chat-send]')).toBeEnabled();
-  await expect(page.locator('[data-pick-effort=default]')).toHaveCount(0);
+  await page.locator('[data-chat-agent]').click();
+  await expect(page.locator('[data-pick-model]')).toHaveText(['Opus 5.5', 'Fable 5.2', 'Sonnet 5.5']);
+  await expect(page.locator('[data-pick-effort=medium]')).toHaveAttribute('aria-checked', 'true');
   await page.locator('[data-pick-agent=codex]').click();
-  await expect(page.locator('[data-chat-send]')).toBeDisabled();
-  await page.locator('[data-pick-model="gpt-6.3-astra"]').click();
   await expect(page.locator('[data-chat-agent]')).toHaveText('ChatGPT · GPT-6.3 Astra');
+  await page.locator('[data-pick-agent=claude]').click();
+  await page.locator('[data-pick-model="claude-fable-5-2"]').click();
+  await expect(page.locator('[data-chat-agent]')).toHaveText('Claude · Fable 5.2');
 });
 test('model discovery failure stays retryable and cannot send with a default', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&noModels=1');
@@ -1501,6 +1505,15 @@ test('an outdated Claude says to update and cannot send', async ({ page }) => {
   await page.locator('[data-chat-input]').fill('Test');
   await page.locator('[data-chat-agent]').click();
   await expect(page.locator('[data-chat-picker] [role="alert"]')).toContainText('claude update');
+  await expect(page.locator('[data-retry-models]')).toBeVisible();
+  await expect(page.locator('[data-chat-send]')).toBeDisabled();
+});
+test('an outdated ChatGPT says to update and cannot send', async ({ page }) => {
+  await open(page, 'state=blitframe&tab=blitframe&agents=ready&ad=1&oldCodex=1');
+  await page.locator('[data-chat-input]').fill('Test');
+  await page.locator('[data-chat-agent]').click();
+  await page.locator('[data-pick-agent=codex]').click();
+  await expect(page.locator('[data-chat-agent]')).toHaveText('Update ChatGPT');
   await expect(page.locator('[data-retry-models]')).toBeVisible();
   await expect(page.locator('[data-chat-send]')).toBeDisabled();
 });

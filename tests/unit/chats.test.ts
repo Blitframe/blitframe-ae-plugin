@@ -74,6 +74,19 @@ describe('saved chats', () => {
     expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
   });
 
+  it('names a render of still frames apart from a video render', async () => {
+    const chats = open(
+      [],
+      [
+        { kind: 'tool', id: 't1', name: 'render', input: { format: 'frames' } },
+        { kind: 'tool', id: 't2', name: 'render', input: { format: 'mp4' } },
+      ],
+    );
+    await chats.send(key, ad, request, () => Promise.resolve(undefined));
+    const steps = chats.get(key).messages.flatMap((m) => (m.role === 'steps' ? m.steps.map((step) => step.name) : []));
+    expect(steps).toEqual(['render_frames', 'render']);
+  });
+
   it('marks a reply that was stopped', async () => {
     let end: () => void = () => undefined;
     const chats = open([], [], () => {
@@ -117,6 +130,17 @@ describe('saved chats', () => {
     await new Promise((r) => setTimeout(r, 0));
     chats.stop(key);
     await sent;
+    expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
+  });
+
+  it('does not start the agent when the versions could not load', async () => {
+    let started = false;
+    const chats = open([], [], () => {
+      started = true;
+      return { done: Promise.resolve(), cancel: () => undefined };
+    });
+    await chats.send(key, ad, { ...request }, () => Promise.reject(new Error('offline')));
+    expect(started).toBe(false);
     expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'error']);
   });
 

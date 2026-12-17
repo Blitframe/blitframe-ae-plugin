@@ -2267,14 +2267,6 @@ button.ad-name:hover:not(:disabled) {
   min-width: 0;
   font-weight: 400;
 }
-.font-warning {
-  overflow-wrap: anywhere;
-  margin: 6px 12px;
-  padding-left: 8px;
-  border-left: 2px solid var(--warning);
-  max-height: 5em;
-  overflow: auto;
-}
 .upload-comps {
   display: flex;
   flex-direction: column;
@@ -2583,10 +2575,6 @@ button.ad-name:hover:not(:disabled) {
 .bf-body.stack .preview-area {
   display: flex;
   flex-direction: column;
-}
-.bf-body.stack .preview-area .font-warning {
-  flex: none;
-  max-height: min(5em, 16vh);
 }
 .bf-body.stack .preview-area,
 .bf-body.stack .player {
@@ -4121,9 +4109,6 @@ button.files-back {
 }
 .bf-body[data-mixed] .preview-area .player {
   flex: 1 1 0;
-}
-.bf-body[data-mixed] .preview-area .font-warning {
-  flex: none;
 }
 .bf-body[data-mixed] .player-title {
   min-height: 35px;

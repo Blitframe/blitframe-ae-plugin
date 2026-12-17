@@ -339,15 +339,6 @@ export function VersionsPanel({
             </div>
           )}
         </div>
-        {selected.warnings.some((w) => w.includes('substitute font')) && (
-          <div className="font-warning" role="status">
-            {selected.warnings
-              .filter((w) => w.includes('substitute font'))
-              .map((w) => (
-                <p key={w}>{w}</p>
-              ))}
-          </div>
-        )}
       </div>
       <div className="player-caption">
         <div className="player-title">

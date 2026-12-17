@@ -219,3 +219,32 @@ test('a compact preview shows native controls on hover and plays from the indica
   await movie.focus();
   await expect(play).toBeHidden();
 });
+
+test('a thousand chat results mount a few cards, search by keyboard and scroll to the end', async ({ page }) => {
+  test.setTimeout(150_000);
+  const { errors } = await open(page, 'batch=1000&noVideo=1');
+  await send(page, 'Make a thousand variations');
+  const batch = page.locator('[data-chat-results]');
+  const search = batch.getByRole('searchbox');
+  const list = batch.getByRole('region');
+  await expect(batch).toContainText('of 1000 versions', { timeout: 120_000 });
+  expect(await list.locator('button').count()).toBeLessThanOrEqual(30);
+  await search.fill('look-1000');
+  await expect(batch).toContainText('1 match');
+  await expect(list.locator('button')).toHaveCount(1);
+  await search.press('ArrowDown');
+  await expect(list.locator('button')).toBeFocused();
+  await list.locator('button').press('Enter');
+  await expect(list.locator('button')).toHaveAttribute('aria-pressed', 'true');
+  await search.fill('');
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight / 2;
+  });
+  await expect(list.locator('[aria-posinset="502"]')).toBeInViewport();
+  expect(await list.locator('button').count()).toBeLessThanOrEqual(30);
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect(batch).toContainText('1000 of 1000 versions');
+  expect(errors).toEqual([]);
+});
