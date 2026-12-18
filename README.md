@@ -12,12 +12,15 @@ For a complete list of [After Effects features](https://blitframe.com/docs/after
 
 Use **Export** and **Import** for files on your computer. Sign in on the **Blitframe** tab to work with online compositions.
 
-- After Effects 2025 (25.0) or later.
+- After Effects 2026 (26.0) or later.
 - A CEP panel: React for the panel, ExtendScript (written in TypeScript, compiled to one ES3 file) for After Effects.
 
 ## Working with compositions
 
-From **My Compositions**, choose **From Composition** to start a separate Blitframe composition at version 1, even if the After Effects
+**My Projects** groups related compositions. New compositions go into the project you have open. Compositions without a project are
+under **Other Compositions**: select one or more to move them to a project or delete them. Deleting a project keeps its compositions.
+
+Open a project and choose **From Composition** to start a separate Blitframe composition at version 1, even if the After Effects
 composition already has a link. To add a version, open the destination composition first and check **Send to** before confirming.
 
 Chat opens while the composition uploads. You can leave the chat and come back, or send prompts that will run in order once the upload

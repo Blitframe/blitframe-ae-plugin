@@ -20,6 +20,7 @@ export interface Upload {
   comp: CompositionInfo;
   to: Link;
   from?: string;
+  folderId: string | null;
   workspaceId: string;
   documentId?: string;
   status: UploadStatus;

@@ -592,7 +592,7 @@ test('inside one ad, a composition from another ad goes back to its own, and Ent
   await expect(page.locator('[data-toast]')).toContainText('Sent Lower third as version');
 });
 
-test('the My Compositions header shrinks search and keeps readable actions on one line', async ({ page }) => {
+test('the compositions header shrinks search and keeps readable actions on one line', async ({ page }) => {
   await open(page, 'state=blitframe&tab=blitframe&many=1&agents=ready', { width: 880, height: 480 });
   await expect(page.locator('[data-ad-card]').first()).toBeVisible();
   const home = page.locator('[data-home]');
@@ -604,7 +604,7 @@ test('the My Compositions header shrinks search and keeps readable actions on on
   for (const width of [628, 580, 579, 440, 420, 419, 390, 360, 359, 320, 300, 240, 236]) {
     await page.setViewportSize({ width, height: width <= 240 ? 320 : 480 });
     const compact = width < 580;
-    if (width >= 360) await expect(home.getByText(compact ? 'My Comps' : 'My Compositions', { exact: true })).toBeVisible();
+    await expect(home.locator('[data-home-title]')).toBeVisible();
     await expect(from.getByText(compact ? 'From Comp' : 'From Composition', { exact: true })).toBeVisible();
     await expect(create.getByText(compact ? 'New Comp' : 'New Composition', { exact: true })).toBeVisible();
     const sizes = await home.evaluate((el) => ({
@@ -1562,4 +1562,127 @@ test('a failed model request restores the prompt and reuploads the attachment fo
   await expect(page.locator('[data-chat-file]')).toHaveText('logo.png');
   await expect(page.locator('[data-chat-send]')).toBeEnabled();
   await expect(page.locator('[data-chat-msg="user"]')).toHaveCount(1);
+});
+
+const PROJECTS = 'state=blitframe&tab=blitframe&agents=ready';
+
+test('a project is created, opens empty, and takes the compositions made in it', async ({ page }) => {
+  const errors = await open(page, PROJECTS + '&home=projects', { width: 1100, height: 700 });
+  await expect(page.locator('[data-project-card]')).toHaveCount(2);
+  await expect(page.locator('[data-project-card="f-1"]')).toContainText('4 compositions');
+  await expect(page.locator('[data-project-card="f-2"]')).toContainText('0 compositions');
+  await page.locator('[data-projects-new]').click();
+  await page.locator('[data-new-project-name]').fill('summer campaign');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-new-project-error]')).toHaveText('A project named "summer campaign" already exists.');
+  await page.locator('[data-new-project-name]').fill('Juno launch');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-home-title]')).toHaveText('Juno launch');
+  await expect(page.locator('[data-home-empty]')).toContainText('No compositions yet');
+
+  await page.locator('[data-home-new]').click();
+  await expect(page.locator('[data-chat-input]')).toBeVisible();
+  await page.locator('[data-ad-name]').click();
+  await expect(page.locator('[data-ad-switch]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-back]').click();
+  await upload(page, 15);
+  await expect(page.locator('[data-version="1"]')).toBeVisible();
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-ad-card]')).toHaveCount(2);
+  await page.locator('[data-home-back]').click();
+  await expect(page.locator('[data-project-card]').filter({ hasText: 'Juno launch' })).toContainText('2 compositions');
+  await expect(page.locator('[data-project-card="f-1"]')).toContainText('4 compositions');
+  expect(errors).toEqual([]);
+});
+
+test('a project is renamed, and deleting it keeps its compositions', async ({ page }) => {
+  await open(page, PROJECTS + '&home=projects', { width: 1100, height: 700 });
+  await expect(page.locator('[data-project-card="loose"]')).toHaveCount(0);
+  await page.locator('[data-project-card="f-1"] [data-project-more]').click();
+  await page.locator('[data-project-rename]').click();
+  await page.locator('[data-project-input]').fill('Winter campaign');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-toast]')).toHaveText('A project named "Winter campaign" already exists.');
+  await page.locator('[data-project-card="f-1"] [data-project-more]').click();
+  await page.locator('[data-project-rename]').click();
+  await page.locator('[data-project-input]').fill('Summer 2026');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-project-card="f-1"]')).toContainText('Summer 2026');
+
+  await page.locator('[data-project-card="f-1"] [data-project-more]').click();
+  await page.locator('[data-project-delete]').click();
+  await expect(page.locator('[data-delete-dialog]')).toContainText('Its compositions are kept');
+  await page.locator('[data-delete-confirm]').click();
+  await expect(page.locator('[data-project-card="f-1"]')).toHaveCount(0);
+  await page.locator('[data-project-card="loose"]').click();
+  await expect(page.locator('[data-ad-card]')).toHaveCount(4);
+});
+
+test('loose compositions are selected together, moved to a project, or deleted', async ({ page }) => {
+  await open(page, PROJECTS + '&home=projects&loose=1', { width: 1100, height: 700 });
+  await page.locator('[data-project-card="loose"]').click();
+  await expect(page.locator('[data-home-title]')).toHaveText('Other Compositions');
+  await expect(page.locator('[data-ad-card]')).toHaveCount(3);
+  await page.locator('[data-ad-card="p-5"] [data-ad-check]').check();
+  await page.locator('[data-ad-card="p-6"]').click();
+  await expect(page.locator('[data-home-picked]')).toContainText('2 selected');
+  await page.locator('[data-picked-move]').click();
+  await page.locator('[data-move-to="f-2"]').click();
+  await page.locator('[data-move-confirm]').click();
+  await expect(page.locator('[data-toast]')).toContainText('Moved 2 compositions to Winter campaign');
+  await expect(page.locator('[data-ad-card]')).toHaveCount(1);
+  await expect(page.locator('[data-home-picked]')).toHaveCount(0);
+
+  await page.locator('[data-toast-action]').click();
+  await expect(page.locator('[data-home-title]')).toHaveText('Winter campaign');
+  await expect(page.locator('[data-ad-card]')).toHaveCount(2);
+  await page.locator('[data-ad-card="p-5"] [data-ad-check]').check();
+  await page.locator('[data-picked-all]').click();
+  await page.locator('[data-picked-delete]').click();
+  await expect(page.locator('[data-delete-dialog]')).toContainText('Delete 2 compositions?');
+  await page.locator('[data-delete-confirm]').click();
+  await expect(page.locator('[data-toast]')).toHaveText('Deleted 2 compositions');
+  await expect(page.locator('[data-home-empty]')).toBeVisible();
+});
+
+test('a card moves its composition to a project named in the dialog', async ({ page }) => {
+  await open(page, PROJECTS + '&home=loose', { width: 1100, height: 700 });
+  await page.locator('[data-ad-card="p-7"] [data-ad-card-more]').click();
+  await page.locator('[data-ad-card-move]').click();
+  await expect(page.locator('[data-move-to="loose"]')).toHaveCount(0);
+  await page.locator('[data-move-to="new"]').click();
+  await page.locator('[data-move-new-name]').fill('Openings');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-toast]')).toContainText('Moved Store opening to Openings');
+  await page.locator('[data-home-back]').click();
+  await expect(page.locator('[data-project-card]').filter({ hasText: 'Openings' })).toContainText('1 composition');
+});
+
+test('a selection that cannot be deleted stays in the dialog with the reason', async ({ page }) => {
+  await open(page, PROJECTS + '&home=loose&rendering=1', { width: 1100, height: 700 });
+  await page.locator('[data-ad-card="p-5"] [data-ad-check]').check();
+  await page.locator('[data-ad-card="p-6"] [data-ad-check]').check();
+  await page.locator('[data-picked-delete]').click();
+  await page.locator('[data-delete-confirm]').click();
+  await expect(page.locator('[data-delete-error]')).toContainText('is still rendering');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('[data-home-picked]')).toContainText('2 selected');
+});
+
+test('a composition open without a project finds its own', async ({ page }) => {
+  await open(page, PROJECTS + '&home=projects&ad=1', { width: 1100, height: 700 });
+  await expect(page.locator('[data-ad-name]')).toHaveText('Summer Sale 16x9');
+  await page.locator('[data-ad-name]').click();
+  await expect(page.locator('[data-ad-switch]')).toHaveCount(4);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-back]').click();
+  await expect(page.locator('[data-home-title]')).toHaveText('Summer campaign');
+});
+
+test('with no projects, the projects screen offers to create one', async ({ page }) => {
+  await open(page, PROJECTS + '&home=projects&ads=none', { width: 1100, height: 700 });
+  await expect(page.locator('[data-projects-empty]')).toContainText('No projects yet');
+  await page.locator('[data-projects-new]').click();
+  await expect(page.locator('[data-new-project-name]')).toBeFocused();
 });

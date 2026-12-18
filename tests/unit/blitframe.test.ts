@@ -247,6 +247,34 @@ describe('Blitframe API', () => {
     ]);
   });
 
+  it('files projects in folders and takes them out', async () => {
+    const server = await fakeServer(async (_req, res) => json(res, 200, { items: [], next: null }));
+    servers.push(server);
+    const api = new BlitframeApi(http, server.url + '/v1', tokens(), async () => undefined);
+    await api.listFolders('cursor');
+    await api.createFolder('Summer', 'k1');
+    await api.renameFolder('f1', 'Winter');
+    await api.deleteFolder('f1');
+    await api.listProjects({ folderId: 'f1' });
+    await api.newProject('Sale', 'f1', 'k2');
+    await api.newProject('Sale', null, 'k3');
+    await api.createProject('Sale', 'u1', false, 'k4', undefined, 'f1');
+    await api.moveProject('p1', 'f1');
+    await api.moveProject('p1', null);
+    expect(server.requests.map((r) => [r.method, r.url, r.body.length ? JSON.parse(r.body.toString()) : null])).toEqual([
+      ['GET', '/v1/folders?after=cursor&limit=1000', null],
+      ['POST', '/v1/folders', { name: 'Summer' }],
+      ['PATCH', '/v1/folders/f1', { name: 'Winter' }],
+      ['DELETE', '/v1/folders/f1', null],
+      ['GET', '/v1/projects?folderId=f1', null],
+      ['POST', '/v1/projects', { name: 'Sale', folderId: 'f1' }],
+      ['POST', '/v1/projects', { name: 'Sale' }],
+      ['POST', '/v1/projects', { name: 'Sale', zipUploadId: 'u1', fontLicenseAccepted: false, folderId: 'f1' }],
+      ['PATCH', '/v1/projects/p1', { folderId: 'f1' }],
+      ['PATCH', '/v1/projects/p1', { folderId: null }],
+    ]);
+  });
+
   it('refreshes once on a 401 and repeats the request', async () => {
     const fake = await fakeBlitframe();
     const t = tokens(['stale', 't1']);

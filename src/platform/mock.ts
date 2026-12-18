@@ -5,7 +5,7 @@ import type { ExportProgress, ExportResult, FontsQuestion } from '../core/export
 import type { Finding } from '../core/findings';
 import { claudeDiscovery, codexDiscovery } from '../core/agent/models';
 import { History } from '../core/history';
-import type { Project, Render, VariationBatch, Version } from '../core/blitframe/types';
+import type { Folder, Project, Render, VariationBatch, Version } from '../core/blitframe/types';
 import { ApiError } from '../core/blitframe/api';
 import type { ProjectCheck } from '../core/project/reader';
 import { memoryStore } from '../core/store';
@@ -263,7 +263,23 @@ export function createMockServices(params: URLSearchParams): Services {
   const many = params.get('many') === '1';
   const identity = many ? MANY_IDENTITY : IDENTITY;
   const comps = [...(many ? manyComps() : COMPS)];
-  const projects = (many ? manyProjects() : PROJECTS).map((p) =>
+  const home = params.get('home');
+  const longName = 'Northwind Creative Studio – Summer campaign 2026 – all formats and languages – approved by client';
+  const folders: Folder[] =
+    params.get('ads') === 'none' && home === 'projects'
+      ? []
+      : [
+          { id: 'f-1', name: many ? longName : 'Summer campaign' },
+          { id: 'f-2', name: 'Winter campaign' },
+          ...(many
+            ? Array.from({ length: 30 }, (_, i) => ({ id: 'f-' + (i + 3), name: 'Client ' + (i + 1) + (i % 4 ? '' : ' – ' + longName) }))
+            : []),
+        ];
+  const seeded: Project[] = (many ? manyProjects() : PROJECTS).map((p) => ({ ...p, folderId: 'f-1' }));
+  if (params.get('loose') === '1' || home === 'loose')
+    for (const name of ['Autumn teaser', 'Loyalty card promo', 'Store opening'])
+      seeded.push({ ...seeded[0], id: 'p-' + (seeded.length + 1), name, folderId: null });
+  const projects = seeded.map((p) =>
     p.renderable
       ? { ...p, thumbnailUrl: posterOf(Number(p.headVersionId?.slice(2)), 480, Math.round((480 * (p.height ?? 270)) / (p.width ?? 480))) }
       : { ...p },
@@ -303,6 +319,12 @@ export function createMockServices(params: URLSearchParams): Services {
             },
           }
         : {},
+    'blitframe.openFolder':
+      home === 'projects'
+        ? null
+        : home === 'loose'
+          ? { id: null, name: 'Other Compositions', workspaceId: 'w-1' }
+          : { id: 'f-1', name: folders[0].name, workspaceId: 'w-1' },
     'blitframe.openAd': params.get('ad')
       ? params.get('ad') === '2'
         ? { projectId: 'p-2', name: 'Spring launch', variation: 'main', workspaceId: 'w-1' }
@@ -617,6 +639,41 @@ export function createMockServices(params: URLSearchParams): Services {
           library.filter((f) => f.slug === q || (f.family + ' ' + f.style).toLowerCase().includes(q.toLowerCase())),
           after,
         ),
+      listFolders: async () => {
+        await sleep(150);
+        if (params.has('foldersRefused')) throw new ApiError(403, 'app_not_allowed', "This app can't use this. Use an API key of the workspace.");
+        if (params.get('ads') === 'offline') throw new Error('Blitframe could not be reached. Check your connection and try again.');
+        return folders.map((f) => ({ ...f })).sort((a, b) => a.name.localeCompare(b.name));
+      },
+      createFolder: async (name) => {
+        await sleep(200);
+        if (folders.some((f) => f.name.toLowerCase() === name.toLowerCase())) throw new ApiError(409, 'folder_exists', 'That folder exists.');
+        const f = { id: 'f-new-' + (folders.length + 1), name };
+        folders.push(f);
+        return { ...f };
+      },
+      renameFolder: async (folderId, name) => {
+        await sleep(200);
+        if (folders.some((f) => f.id !== folderId && f.name.toLowerCase() === name.toLowerCase()))
+          throw new ApiError(409, 'folder_exists', 'That folder exists.');
+        const f = folders.find((x) => x.id === folderId)!;
+        f.name = name;
+        return { ...f };
+      },
+      deleteFolder: async (folderId) => {
+        await sleep(200);
+        folders.splice(
+          folders.findIndex((f) => f.id === folderId),
+          1,
+        );
+        for (const p of projects) if (p.folderId === folderId) p.folderId = null;
+      },
+      moveProject: async (projectId, folderId) => {
+        await sleep(150);
+        const p = projects.find((x) => x.id === projectId)!;
+        p.folderId = folderId;
+        return { ...p };
+      },
       listProjects: async (query) => {
         await sleep(250);
         if (params.get('ads') === 'loading') await new Promise(() => undefined);
@@ -626,16 +683,28 @@ export function createMockServices(params: URLSearchParams): Services {
         const all = many
           ? [
               ...projects,
-              { id: 'p-old', name: 'Older ad', createdAt: '2026-01-05T10:00:00Z', headVersionId: null, renderable: null, copiedFromVersionId: null },
+              {
+                id: 'p-old',
+                name: 'Older ad',
+                createdAt: '2026-01-05T10:00:00Z',
+                headVersionId: null,
+                renderable: null,
+                copiedFromVersionId: null,
+                folderId: 'f-1',
+              },
             ]
           : projects;
         return slicePage(
-          all.filter((p) => (query.exact ? p.name === query.q : !q || p.name.toLowerCase().includes(q))),
+          all.filter(
+            (p) =>
+              (query.folderId === undefined || (p.folderId ?? null) === query.folderId) &&
+              (query.exact ? p.name === query.q : !q || p.name.toLowerCase().includes(q)),
+          ),
           query.before,
           query.limit ?? (many && !large ? projects.length : 50),
         );
       },
-      createProject: async (name) => {
+      createProject: async (name, folderId) => {
         await sleep(300);
         const p: Project = {
           id: 'p-' + (projects.length + 1),
@@ -644,6 +713,7 @@ export function createMockServices(params: URLSearchParams): Services {
           headVersionId: null,
           renderable: null,
           copiedFromVersionId: null,
+          folderId,
         };
         projects.unshift(p);
         return p;
@@ -667,6 +737,7 @@ export function createMockServices(params: URLSearchParams): Services {
           headVersionId: fromVersionId,
           renderable: true,
           copiedFromVersionId: fromVersionId,
+          folderId: projects.find((x) => historyOf(x.id, 'main').some((v) => v.id === fromVersionId))?.folderId ?? null,
         };
         projects.unshift(p);
         agentMade.add(p.id);
@@ -853,6 +924,7 @@ export function createMockServices(params: URLSearchParams): Services {
             headVersionId: 'v-1',
             renderable: true,
             copiedFromVersionId: null,
+            folderId: target.folderId ?? null,
           });
         await sleep(500);
         const branch = target.kind === 'existing' && target.variation !== 'main' ? branches.get(target.variation) : null;

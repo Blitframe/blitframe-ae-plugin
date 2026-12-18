@@ -5,9 +5,11 @@ import { useMenu } from '../hooks';
 import { Icon } from '../components/Icon';
 import { useServices } from '../services';
 import type { AdRef } from './chats';
+import type { OpenFolder } from './openFolder';
 
 export function AdMenu({
   ad,
+  folder,
   stateOf,
   onPick,
   onRename,
@@ -17,6 +19,7 @@ export function AdMenu({
   onExportChat,
 }: {
   ad: AdRef;
+  folder: OpenFolder | null;
   stateOf: (projectId: string) => string | null;
   onPick: (p: Project) => void;
   onRename: (() => void) | null;
@@ -71,11 +74,11 @@ export function AdMenu({
             onChange={(e) => setQuery(e.target.value)}
           />
           <ScrollPages<Project>
-            key={q}
+            key={(folder ? folder.id : '*') + '/' + q}
             label="compositions"
             query={q}
             height={null}
-            load={(before, signal) => blitframe.listProjects({ q, before, limit: 30 }, signal)}
+            load={(before, signal) => blitframe.listProjects({ q, before, limit: 30, folderId: folder?.id }, signal)}
           >
             {(items) =>
               items.map((p) => {

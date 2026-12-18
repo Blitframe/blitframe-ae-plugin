@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type
 import type { AgentInfo } from '../../core/agent/detect';
 import { ApiError } from '../../core/blitframe/api';
 import type { Published } from '../../core/blitframe/publish';
-import type { Project } from '../../core/blitframe/types';
+import type { Folder, Project } from '../../core/blitframe/types';
 import { VersionIndex, type ListedVersion } from '../../core/blitframe/versions';
 import type { CompositionInfo, CompositionList } from '../../shared/bridge';
 import { errorMessage, useConnection, useMenu, usePanelWidth, useStored } from '../hooks';
@@ -15,7 +15,11 @@ import { Mark } from '../components/Mark';
 import { useServices } from '../services';
 import { AdMenu } from './AdMenu';
 import { AdsHome } from './AdsHome';
-import { DeleteAdDialog } from './DeleteAdDialog';
+import { DeleteDialog } from './DeleteDialog';
+import { MoveDialog } from './MoveDialog';
+import { NewProjectDialog } from './NewProjectDialog';
+import { ProjectsHome } from './ProjectsHome';
+import { folderError, foldersRefused, OTHER, type OpenFolder } from './openFolder';
 import { AgentsPanel } from './AgentsPanel';
 import { UploadDialog } from './UploadDialog';
 import { UploadTask, type Upload } from './UploadTask';
@@ -67,6 +71,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [savedWidth, setSavedWidth] = useStored('blitframe.sideWidth', SIDE_WIDTH);
   const [savedHeight, setSavedHeight] = useStored('blitframe.listHeight', LIST_HEIGHT);
   const [stored, setStored] = useStored<(AdRef & { workspaceId: string }) | null>('blitframe.openAd', null);
+  const [storedFolder, setStoredFolder] = useStored<(OpenFolder & { workspaceId: string }) | null>('blitframe.openFolder', null);
   const [drag, setDrag] = useState<number | null>(null);
   const [versions, setVersions] = useState<{ key: string; all: ListedVersion[] | null; complete: boolean; failed: boolean } | null>(null);
   const indexes = useRef(new Map<string, VersionIndex>());
@@ -91,7 +96,11 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const [waitingId, setWaitingId] = useState<string | null>(null);
   const [seenProject, setSeenProject] = useState<string | null | undefined>(undefined);
   const [suggested, setSuggested] = useState<AdRef | null>(null);
-  const [deleting, setDeleting] = useState<{ ad: AdRef; busy: boolean; error: string | null } | null>(null);
+  const [deleting, setDeleting] = useState<{ ads: AdRef[]; busy: boolean; error: string | null } | null>(null);
+  const [moving, setMoving] = useState<{ list: Project[]; from: OpenFolder; busy: boolean; error: string | null } | null>(null);
+  const [removing, setRemoving] = useState<{ folder: Folder; busy: boolean; error: string | null } | null>(null);
+  const [naming, setNaming] = useState(false);
+  const [picked, setPicked] = useState<ReadonlyMap<string, Project>>(new Map());
   const deleted = useRef(new Set<string>());
   const [othersOpen, setOthersOpen, othersRoot] = useMenu<HTMLDivElement>();
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -100,6 +109,18 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
 
   const signedIn = connection.status === 'signedIn';
   const workspaceId = signedIn ? connection.identity.workspaceId : '';
+  const [pickedIn, setPickedIn] = useState(workspaceId);
+  if (pickedIn !== workspaceId) {
+    setPickedIn(workspaceId);
+    setPicked(new Map());
+    setMoving(null);
+    setDeleting(null);
+    setRemoving(null);
+    setNaming(false);
+  }
+  const [refusedIn, setRefusedIn] = useState<string | null>(null);
+  const refused = signedIn && refusedIn === workspaceId;
+  const folder: OpenFolder | null = !refused && storedFolder && storedFolder.workspaceId === workspaceId ? storedFolder : null;
   const uploads = tasks.filter((u) => u.workspaceId === workspaceId);
   const uploadFor = (projectId: string) => uploads.find((u) => u.ad.projectId === projectId || u.status.importingProjectId === projectId);
   const local = uploads.find((u) => u.ad.projectId === localId);
@@ -285,6 +306,33 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   }, [visible, chatKey, projectId, localId, versionsTick, indexOf]);
 
   const currentVersions = versions?.key === chatKey ? versions : null;
+
+  const openFolder = (f: OpenFolder | null) => {
+    setPicked(new Map());
+    setStoredFolder(f && { id: f.id, name: f.name, workspaceId });
+  };
+
+  const settleFolder = useEffectEvent((f: OpenFolder | null) => {
+    if (f ? f.id !== folder?.id || f.name !== folder?.name : folder) openFolder(f);
+  });
+  const folderId = folder?.id;
+  useEffect(() => {
+    if (!visible || !signedIn || refused || localId || (!projectId && folderId === undefined)) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const settle = async () => {
+      const at = projectId ? ((await blitframe.getProject(projectId, signal)).folderId ?? null) : folderId;
+      const all = await blitframe.listFolders(signal);
+      const found = at === null ? OTHER : (all.find((f) => f.id === at) ?? null);
+      if (!signal.aborted) settleFolder(found);
+    };
+    settle().catch((err) => {
+      if (signal.aborted) return;
+      if (foldersRefused(err)) setRefusedIn(workspaceId);
+      else console.warn('project: ' + errorMessage(err));
+    });
+    return () => controller.abort();
+  }, [visible, signedIn, refused, workspaceId, localId, projectId, folderId, blitframe]);
 
   const goHome = () => {
     setSelected(null);
@@ -477,7 +525,17 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     const status = { text: 'Waiting for After Effects', paused: false };
     const link = linkOf(comp);
     const from = (link?.projectId === target.projectId && link.versionId) || undefined;
-    const task = { ad: target, comp, to, from, workspaceId, documentId: project?.documentId, status };
+    const at = folder?.id ?? null;
+    const task = {
+      ad: target,
+      comp,
+      to: to.kind === 'new' ? { ...to, folderId: at } : to,
+      from,
+      folderId: at,
+      workspaceId,
+      documentId: project?.documentId,
+      status,
+    };
     setTasks((all) => [...all, task]);
     openAd(target);
   };
@@ -531,7 +589,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   const createAd = async () => {
     setCreating(true);
     try {
-      const p = await blitframe.createProject(UNTITLED);
+      const p = await blitframe.createProject(UNTITLED, folder?.id ?? null);
       openAd({ projectId: p.id, name: p.name, variation: 'main' });
       setHomeTick((t) => t + 1);
     } catch (err) {
@@ -581,21 +639,9 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     }
   };
 
-  const remove = async () => {
-    if (!deleting) return;
-    const a = deleting.ad;
-    setDeleting({ ad: a, busy: true, error: null });
-    try {
-      await blitframe.deleteProject(a.projectId);
-    } catch (err) {
-      const rendering = err instanceof ApiError && err.code === 'renders_active';
-      setDeleting({
-        ad: a,
-        busy: false,
-        error: rendering ? 'A video of this composition is still rendering. Wait for it to finish, then delete.' : errorMessage(err),
-      });
-      return;
-    }
+  const unpick = (ids: string[]) => setPicked((old) => new Map([...old].filter(([id]) => !ids.includes(id))));
+
+  const forget = (a: AdRef) => {
     deleted.current.add(a.projectId);
     chats.stopAd(a.projectId);
     chats.forget(workspaceId + '/' + a.projectId + '/');
@@ -603,9 +649,102 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     setFresh(({ [a.projectId]: _gone, ...rest }) => rest);
     setSuggested((s) => (s?.projectId === a.projectId ? null : s));
     if (adRef.current?.projectId === a.projectId) setStored(null);
+  };
+
+  const remove = async () => {
+    if (!deleting) return;
+    const { ads } = deleting;
+    setDeleting({ ads, busy: true, error: null });
+    const left = new Set(ads);
+    let error: string | null = null;
+    for (const a of ads) {
+      try {
+        await blitframe.deleteProject(a.projectId);
+        left.delete(a);
+        forget(a);
+      } catch (err) {
+        const rendering = err instanceof ApiError && err.code === 'renders_active';
+        error = rendering
+          ? 'A video of ' + (ads.length === 1 ? 'this composition' : a.name) + ' is still rendering. Wait for it to finish, then delete.'
+          : errorMessage(err);
+        if (!(err instanceof ApiError)) break;
+      }
+    }
+    const gone = ads.filter((a) => !left.has(a));
+    if (gone.length) {
+      unpick(gone.map((a) => a.projectId));
+      setHomeTick((t) => t + 1);
+    }
+    if (error) {
+      setDeleting({ ads: [...left], busy: false, error: gone.length ? 'Deleted ' + gone.length + ' of ' + ads.length + '. ' + error : error });
+      return;
+    }
     setDeleting(null);
+    notify('Deleted ' + (ads.length === 1 ? ads[0].name : ads.length + ' compositions'));
+  };
+
+  const move = async (to: OpenFolder) => {
+    if (!moving) return;
+    const { list, from } = moving;
+    setMoving({ list, from, busy: true, error: null });
+    const left = new Set(list);
+    let error: string | null = null;
+    for (const p of list) {
+      try {
+        await blitframe.moveProject(p.id, to.id);
+        left.delete(p);
+      } catch (err) {
+        error = errorMessage(err);
+        if (!(err instanceof ApiError)) break;
+      }
+    }
+    const moved = list.filter((p) => !left.has(p));
+    if (moved.length) {
+      unpick(moved.map((p) => p.id));
+      setHomeTick((t) => t + 1);
+    }
+    if (error) {
+      setMoving({ list: [...left], from, busy: false, error: moved.length ? 'Moved ' + moved.length + ' of ' + list.length + '. ' + error : error });
+      return;
+    }
+    setMoving(null);
+    notify('Moved ' + (list.length === 1 ? list[0].name : list.length + ' compositions') + ' to ' + to.name, {
+      action: {
+        label: 'Open',
+        run: () => {
+          goHome();
+          openFolder(to);
+        },
+      },
+    });
+  };
+
+  const renameFolder = async (f: Folder, name: string) => {
+    try {
+      await blitframe.renameFolder(f.id, name);
+      setHomeTick((t) => t + 1);
+    } catch (err) {
+      notify(folderError(err, name), { error: true });
+    }
+  };
+
+  const removeFolder = async () => {
+    if (!removing) return;
+    const { folder: f } = removing;
+    if (uploads.some((u) => u.folderId === f.id)) {
+      setRemoving({ folder: f, busy: false, error: 'A composition is still uploading to this project. Wait for it to finish, then delete.' });
+      return;
+    }
+    setRemoving({ folder: f, busy: true, error: null });
+    try {
+      await blitframe.deleteFolder(f.id);
+    } catch (err) {
+      setRemoving({ folder: f, busy: false, error: errorMessage(err) });
+      return;
+    }
+    setRemoving(null);
     setHomeTick((t) => t + 1);
-    notify('Deleted ' + a.name);
+    notify('Deleted ' + f.name);
   };
 
   const ready = agents?.some((a) => a.found && a.signedIn && a.command && a.id !== 'gemini') ?? false;
@@ -677,7 +816,12 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     );
   }
 
-  const openProject = (p: Project) => openAd(uploadFor(p.id)?.ad ?? { projectId: p.id, name: p.name, variation: 'main' });
+  const refOf = (p: Project): AdRef => ({ projectId: p.id, name: p.name, variation: 'main' });
+  const openProject = (p: Project) => openAd(uploadFor(p.id)?.ad ?? refOf(p));
+  const stateOf = (id: string) => ({
+    working: [...working.values()].some((w) => w.projectId === id),
+    ready: fresh[id]?.text ?? null,
+  });
   const toastView = toast && (
     <div className={'toast' + (toast.error ? ' error' : '')} role="status" key={toast.id} data-toast>
       <Icon name={toast.error ? 'warn' : 'ok'} />
@@ -698,13 +842,54 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   );
 
   const deleteDialog = deleting && (
-    <DeleteAdDialog
-      name={deleting.ad.name}
+    <DeleteDialog
+      title={'Delete ' + (deleting.ads.length === 1 ? deleting.ads[0].name : deleting.ads.length + ' compositions') + '?'}
+      text={
+        'Every version, size and video of ' +
+        (deleting.ads.length === 1 ? 'this composition is deleted with it' : 'these compositions is deleted with them') +
+        ". This can't be undone. Compositions in After Effects stay as they are."
+      }
+      action={deleting.ads.length === 1 ? 'Delete Composition' : 'Delete ' + deleting.ads.length + ' Compositions'}
       busy={deleting.busy}
       error={deleting.error}
       onDelete={() => void remove()}
       onClose={() => setDeleting(null)}
     />
+  );
+
+  const folderDialogs = (
+    <>
+      {moving && (
+        <MoveDialog
+          title={'Move ' + (moving.list.length === 1 ? moving.list[0].name : moving.list.length + ' compositions')}
+          from={moving.from}
+          busy={moving.busy}
+          error={moving.error}
+          onMove={(to) => void move(to)}
+          onClose={() => setMoving(null)}
+        />
+      )}
+      {naming && (
+        <NewProjectDialog
+          onCreated={(f) => {
+            setNaming(false);
+            openFolder(f);
+          }}
+          onClose={() => setNaming(false)}
+        />
+      )}
+      {removing && (
+        <DeleteDialog
+          title={'Delete ' + removing.folder.name + '?'}
+          text="Only the project is deleted. Its compositions are kept and move to Other Compositions."
+          action="Delete Project"
+          busy={removing.busy}
+          error={removing.error}
+          onDelete={() => void removeFolder()}
+          onClose={() => setRemoving(null)}
+        />
+      )}
+    </>
   );
 
   const dialog = uploadOpen && (
@@ -728,26 +913,44 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     return section(
       <>
         <div className="bf-home">
-          <AdsHome
-            tick={homeTick}
-            stateOf={(projectId) => ({
-              working: [...working.values()].some((w) => w.projectId === projectId),
-              ready: fresh[projectId]?.text ?? null,
-            })}
-            inAfterEffects={fromHere}
-            uploads={uploads}
-            onOpenUpload={openAd}
-            creating={creating}
-            onOpen={openProject}
-            onNew={() => void createAd()}
-            onUpload={() => showPicker()}
-            onRename={(p, name) => rename(name, { projectId: p.id, name: p.name, variation: 'main' })}
-            onDuplicate={(p) => p.headVersionId && void duplicate(p.name, p.headVersionId)}
-            onDelete={(p) => setDeleting({ ad: { projectId: p.id, name: p.name, variation: 'main' }, busy: false, error: null })}
-          />
+          {folder || refused ? (
+            <AdsHome
+              key={workspaceId + '/' + (folder ? (folder.id ?? 'loose') : 'all')}
+              folder={folder}
+              picked={picked}
+              onPick={setPicked}
+              onBack={() => openFolder(null)}
+              tick={homeTick}
+              stateOf={stateOf}
+              inAfterEffects={fromHere}
+              uploads={folder ? uploads.filter((u) => u.folderId === folder.id) : uploads}
+              onOpenUpload={openAd}
+              creating={creating}
+              onOpen={openProject}
+              onNew={() => void createAd()}
+              onUpload={() => showPicker()}
+              onRename={(p, name) => rename(name, refOf(p))}
+              onDuplicate={(p) => p.headVersionId && void duplicate(p.name, p.headVersionId)}
+              onMove={(list) => folder && setMoving({ list, from: folder, busy: false, error: null })}
+              onDelete={(list) => setDeleting({ ads: list.map(refOf), busy: false, error: null })}
+            />
+          ) : (
+            <ProjectsHome
+              key={workspaceId}
+              tick={homeTick}
+              stateOf={stateOf}
+              uploads={uploads}
+              onOpen={openFolder}
+              onNew={() => setNaming(true)}
+              onRename={(f, name) => void renameFolder(f, name)}
+              onDelete={(f) => setRemoving({ folder: f, busy: false, error: null })}
+              onRefused={() => setRefusedIn(workspaceId)}
+            />
+          )}
         </div>
         {dialog}
         {deleteDialog}
+        {folderDialogs}
         {toastView}
       </>,
     );
@@ -843,6 +1046,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
             ) : (
               <AdMenu
                 ad={ad}
+                folder={folder}
                 stateOf={(projectId) =>
                   uploadFor(projectId)?.status.text ??
                   ([...working.values()].some((w) => w.projectId === projectId)
@@ -856,7 +1060,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
                 onPick={openProject}
                 onRename={currentUpload ? null : () => setEditingName(true)}
                 onDuplicate={current ? () => void duplicate(ad.name, current.id) : null}
-                onDelete={currentUpload ? null : () => setDeleting({ ad, busy: false, error: null })}
+                onDelete={currentUpload ? null : () => setDeleting({ ads: [ad], busy: false, error: null })}
                 onExportChat={
                   chats.list(chatKey).length
                     ? () =>

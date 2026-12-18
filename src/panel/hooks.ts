@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { ConnectionState } from '../core/auth/session';
 import { useServices } from './services';
 
@@ -33,6 +33,16 @@ export function errorMessage(err: unknown): string {
 
 export function isCancel(err: unknown): boolean {
   return err instanceof Error && (err.name === 'HttpCancelled' || err.name === 'AbortError' || err.message === 'Cancelled.');
+}
+
+export function useEscape(onEscape: () => void, enabled = true): void {
+  const escape = useEffectEvent(onEscape);
+  useEffect(() => {
+    if (!enabled) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && escape();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [enabled]);
 }
 
 export function usePanelWidth(): number {

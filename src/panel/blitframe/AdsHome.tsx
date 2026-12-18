@@ -7,6 +7,7 @@ import { Pager, useCursorPage } from '../components/Paging';
 import { useMenu } from '../hooks';
 import { useServices } from '../services';
 import type { AdRef } from './chats';
+import type { OpenFolder } from './openFolder';
 import type { Upload } from './UploadTask';
 
 const COLUMN = 180;
@@ -23,6 +24,11 @@ export interface AdState {
 // The workspace's ads, newest first, with what is going on in each: an agent working, a version that finished while the person was
 // elsewhere, an upload.
 export function AdsHome({
+  folder,
+  picked,
+  onPick,
+  onBack,
+  onMove,
   tick,
   stateOf,
   inAfterEffects,
@@ -36,6 +42,11 @@ export function AdsHome({
   onDuplicate,
   onDelete,
 }: {
+  folder: OpenFolder | null;
+  picked: ReadonlyMap<string, Project>;
+  onPick: (picked: Map<string, Project>) => void;
+  onBack: () => void;
+  onMove: (list: Project[]) => void;
   tick: number;
   stateOf: (projectId: string) => AdState;
   inAfterEffects: Set<string>;
@@ -47,14 +58,14 @@ export function AdsHome({
   onUpload: () => void;
   onRename: (p: Project, name: string) => Promise<void>;
   onDuplicate: (p: Project) => void;
-  onDelete: (p: Project) => void;
+  onDelete: (list: Project[]) => void;
 }) {
   const { blitframe } = useServices();
   const [query, setQuery] = useState('');
   const q = query.trim();
   const { page, controls, error, retry } = useCursorPage(
     tick + '/' + q,
-    (before, signal) => blitframe.listProjects({ q, before }, signal),
+    (before, signal) => blitframe.listProjects({ q, before, folderId: folder?.id }, signal),
     q ? 200 : 0,
   );
   const list = page?.items ?? null;
@@ -69,6 +80,12 @@ export function AdsHome({
   const pick = (then: () => void) => () => {
     setMenuOpen(false);
     then();
+  };
+
+  const toggle = (p: Project) => {
+    const next = new Map(picked);
+    if (!next.delete(p.id)) next.set(p.id, p);
+    onPick(next);
   };
 
   const grid = useRef<HTMLDivElement>(null);
@@ -88,13 +105,22 @@ export function AdsHome({
       <div
         key={p.id}
         className="ad-card"
-        onClick={() => renaming !== p.id && onOpen(p)}
+        onClick={() => renaming !== p.id && (picked.size ? toggle(p) : onOpen(p))}
         ref={shownMenu === p.id ? menuRoot : undefined}
         data-ad-card={p.id}
       >
         <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(p)) }}>
           {p.thumbnailUrl ? <img loading="lazy" decoding="async" src={p.thumbnailUrl} alt="" /> : <NoThumbnail />}
           {inAfterEffects.has(p.id) && <span className="v-tag here">In After Effects</span>}
+          <input
+            type="checkbox"
+            className="ad-check"
+            aria-label={'Select ' + p.name}
+            checked={picked.has(p.id)}
+            onClick={(e) => e.stopPropagation()}
+            onChange={() => toggle(p)}
+            data-ad-check
+          />
         </span>
         <div className="ad-row">
           {renaming === p.id ? (
@@ -132,7 +158,7 @@ export function AdsHome({
           <button
             className="icon ad-card-more"
             aria-label={'More for ' + p.name}
-            title="Rename, duplicate or delete"
+            title={folder ? 'Rename, duplicate, move or delete' : 'Rename, duplicate or delete'}
             aria-expanded={shownMenu === p.id}
             onClick={(e) => {
               e.stopPropagation();
@@ -153,8 +179,13 @@ export function AdsHome({
                   Duplicate
                 </button>
               )}
+              {folder && (
+                <button role="menuitem" onClick={pick(() => onMove([p]))} data-ad-card-move>
+                  Move to project…
+                </button>
+              )}
               <hr />
-              <button role="menuitem" className="danger-text" onClick={pick(() => onDelete(p))} data-ad-card-delete>
+              <button role="menuitem" className="danger-text" onClick={pick(() => onDelete([p]))} data-ad-card-delete>
                 Delete Composition…
               </button>
             </div>
@@ -204,6 +235,8 @@ export function AdsHome({
   }
 
   const none = !controls.index && !!list && list.length === 0 && !pending.length && !query.trim();
+  const selected = [...picked.values()];
+  const shown = list ?? [];
   const fromLabel = 'From Composition';
   const newLabel = creating ? 'Creating…' : 'New Composition';
   const actions = (
@@ -222,29 +255,60 @@ export function AdsHome({
   );
 
   return (
-    <div className="home" ref={home} data-home>
-      <div className="home-head">
-        <h1 aria-label="My Compositions">
-          <span className="full-label">My Compositions</span>
-          <span className="short-label">My Comps</span>
-        </h1>
-        {!none && (
-          <>
-            <label className="home-search">
-              <Icon name="search" />
-              <input
-                type="search"
-                placeholder="Search"
-                aria-label="Search"
-                maxLength={200}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-            <div className="home-actions">{actions}</div>
-          </>
+    <div
+      className="home"
+      ref={home}
+      data-home={folder ? (folder.id ?? 'loose') : 'all'}
+      data-picking={picked.size > 0 || folder?.id === null || undefined}
+    >
+      <div className="home-crumb">
+        {folder && (
+          <button className="quiet ad-back" onClick={onBack} title="My Projects" data-home-back>
+            <Icon name="back" />
+            Projects
+          </button>
         )}
+        <h1 className="ellipsis" title={folder?.name ?? 'My Compositions'} data-home-title>
+          {folder?.name ?? 'My Compositions'}
+        </h1>
       </div>
+      {!folder && (
+        <p className="muted home-unsorted" data-home-unsorted>
+          Projects aren’t available in After Effects yet. All your compositions are here.
+        </p>
+      )}
+      {!none && (
+        <div className="home-head">
+          <label className="home-search">
+            <Icon name="search" />
+            <input type="search" placeholder="Search" aria-label="Search" maxLength={200} value={query} onChange={(e) => setQuery(e.target.value)} />
+          </label>
+          <div className="home-actions">{actions}</div>
+        </div>
+      )}
+      {picked.size > 0 && (
+        <div className="home-picked" role="group" aria-label="Selected compositions" data-home-picked>
+          <strong>{picked.size} selected</strong>
+          {shown.some((p) => !picked.has(p.id)) && (
+            <button className="link" onClick={() => onPick(new Map([...picked, ...shown.map((p) => [p.id, p] as const)]))} data-picked-all>
+              Select all
+            </button>
+          )}
+          <span className="home-picked-actions">
+            {folder && (
+              <button onClick={() => onMove(selected)} data-picked-move>
+                Move…
+              </button>
+            )}
+            <button className="danger-text" onClick={() => onDelete(selected)} data-picked-delete>
+              Delete…
+            </button>
+            <button className="icon" aria-label="Clear selection" title="Clear selection" onClick={() => onPick(new Map())} data-picked-clear>
+              <Icon name="close" />
+            </button>
+          </span>
+        </div>
+      )}
       {error && (
         <p className="error-text home-note">
           {error}{' '}
@@ -266,9 +330,9 @@ export function AdsHome({
           <span className="home-empty-icon">
             <Icon name="film" />
           </span>
-          <h2>No compositions yet</h2>
-          <p>Start with an existing composition or create one with your AI agent.</p>
-          <div className="home-actions">{actions}</div>
+          <h2>{folder?.id === null ? 'Nothing left to sort' : 'No compositions yet'}</h2>
+          <p>{folder?.id === null ? 'Every composition is in a project.' : 'Start with an existing composition or create one with your AI agent.'}</p>
+          {folder?.id !== null && <div className="home-actions">{actions}</div>}
         </div>
       )}
       {list && list.length === 0 && !pending.length && !none && (
