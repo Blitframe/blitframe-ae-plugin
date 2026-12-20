@@ -1,5 +1,7 @@
 # Blitframe for After Effects
 
+[Blitframe](https://blitframe.com) is a cloud API and rendering engine that turns After Effects motion graphics into MP4, HLS, image frames and HTML5 ads. This extension is its panel inside After Effects.
+
 This CEP-based After Effects extension lets you export and import AE projects in the LottieFiles format (data.json).
 
 Its exporter is based on the original [Bodymovin extension](https://github.com/bodymovin/bodymovin-extension),
