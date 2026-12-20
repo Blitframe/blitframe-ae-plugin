@@ -18,7 +18,7 @@ const config: CEP_Config = {
   startingDebugPort: 8092,
   extensionManifestVersion: 7.0,
   requiredRuntimeVersion: 11.0,
-  hosts: [{ name: 'AEFT', version: '[24.0,99.9]' }],
+  hosts: [{ name: 'AEFT', version: '24.0' }],
   type: 'Panel',
   iconNormal: './icons/panel-dark.png',
   iconDarkNormal: './icons/panel-light.png',
