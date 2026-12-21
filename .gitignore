@@ -7,3 +7,4 @@ playwright-report/
 *.pfx
 .env
 .env.*
+.rnd
