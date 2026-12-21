@@ -52,8 +52,7 @@ function Pending({
         if (finished(batch)) {
           chats.batchFinished(chatKey, id, batch);
           const heads = batch.variations.flatMap((v) => (v.status === 'succeeded' && v.headVersionId ? [v.headVersionId] : []));
-          // ponytail: up to ten new variations get their videos; a bigger batch, which can be a thousand, waits for a click.
-          if (heads.length <= 10) heads.forEach((head) => renderNow.current(head));
+          heads.forEach((head) => renderNow.current(head));
           refresh();
           return;
         }
