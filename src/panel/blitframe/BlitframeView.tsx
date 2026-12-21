@@ -504,7 +504,6 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
           void host.openComposition(id);
           notify('Version ' + v.number + ' is open in After Effects');
         }
-        imports.clear();
       }
       setVersionsTick((t) => t + 1);
     }).finally(() => opening.current.delete(v.id));

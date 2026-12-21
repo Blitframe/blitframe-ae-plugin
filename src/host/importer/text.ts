@@ -5,8 +5,6 @@ import { keyIndexAtTime, mapJustification, normalizeValueDimensions, separateCoi
 
 interface FontIndex {
   names: Record<string, string>;
-  families: Record<string, { name: string; style: string }[]>;
-  first: string | null;
 }
 
 var fontIndex: FontIndex | false | null = null;
@@ -28,74 +26,38 @@ export function resetFontResolver(list: Lottie[] | null): void {
   }
 }
 
-const DEFAULT_FONTS = ['ArialMT', 'Arial', 'SegoeUI', 'Helvetica', 'Tahoma', 'Verdana'];
-const REGULAR_STYLES = ['regular', 'normal', 'book', 'roman', 'medium'];
-
 // app.fonts arrived in After Effects 24.0.
 function buildFontIndex(): FontIndex | null {
   if (!app.fonts || !app.fonts.allFonts) {
     return null;
   }
-  var index: FontIndex = { names: {}, families: {}, first: null };
+  var index: FontIndex = { names: {} };
   var families = app.fonts.allFonts;
   for (var i = 0; i < families.length; i++) {
     for (var j = 0; j < families[i].length; j++) {
       var font = families[i][j];
       var postScriptName = font.postScriptName;
-      if (!postScriptName) {
+      if (!postScriptName || font.isSubstitute) {
         continue;
       }
-      if (index.first === null) {
-        index.first = postScriptName;
-      }
-      var familyKey = fontKey(font.familyName);
-      var keys = ['p:' + fontKey(postScriptName), 's:' + familyKey + fontKey(font.styleName)];
+      var keys = ['p:' + fontKey(postScriptName), 's:' + fontKey(font.familyName) + fontKey(font.styleName)];
       for (var k = 0; k < keys.length; k++) {
         if (index.names[keys[k]] === undefined) {
           index.names[keys[k]] = postScriptName;
         }
-      }
-      var psFamilyKey = 'f:' + fontKey(String(postScriptName).split('-')[0]);
-      var familyKeys = ['f:' + familyKey, psFamilyKey];
-      for (var f = 0; f < familyKeys.length; f++) {
-        if (!index.families[familyKeys[f]]) {
-          index.families[familyKeys[f]] = [];
-        }
-        index.families[familyKeys[f]].push({ name: postScriptName, style: fontKey(font.styleName) });
       }
     }
   }
   return index;
 }
 
-function pickFamilyFont(faces: { name: string; style: string }[]): string {
-  for (var r = 0; r < REGULAR_STYLES.length; r++) {
-    for (var i = 0; i < faces.length; i++) {
-      if (faces[i].style === REGULAR_STYLES[r]) {
-        return faces[i].name;
-      }
-    }
-  }
-  return faces[0].name;
-}
-
-function defaultFontName(index: FontIndex): string | null {
-  for (var i = 0; i < DEFAULT_FONTS.length; i++) {
-    var found = index.names['p:' + fontKey(DEFAULT_FONTS[i])];
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return index.first;
-}
-
-// The installed font a data.json font name stands for: exact, the same family, or a default, with which one it was.
-function resolveFontName(name: string): { font: string; match: 'exact' | 'family' | 'default' | 'unchecked' } | null {
+// The installed font a data.json font name stands for, or the name itself when it is not installed.
+function resolveFontName(name: string): { font: string; installed: boolean | null } {
   if (fontIndex === null) {
     fontIndex = buildFontIndex() || false;
   }
   if (fontIndex === false) {
-    return { font: name, match: 'unchecked' };
+    return { font: name, installed: null };
   }
   var entry = fontList['f:' + name];
   var candidates = [fontKey(name)];
@@ -108,23 +70,10 @@ function resolveFontName(name: string): { font: string; match: 'exact' | 'family
       exact = fontIndex.names['s:' + candidates[i]];
     }
     if (exact !== undefined) {
-      return { font: exact, match: 'exact' };
+      return { font: exact, installed: true };
     }
   }
-  var familyCandidates = [];
-  if (entry && entry.fFamily) {
-    familyCandidates.push(fontKey(entry.fFamily));
-  }
-  var dash = String(name).lastIndexOf('-');
-  familyCandidates.push(fontKey(dash > 0 ? String(name).substring(0, dash) : name));
-  for (var c = 0; c < familyCandidates.length; c++) {
-    var faces = fontIndex.families['f:' + familyCandidates[c]];
-    if (faces && faces.length) {
-      return { font: pickFamilyFont(faces), match: 'family' };
-    }
-  }
-  var fallback = defaultFontName(fontIndex);
-  return fallback ? { font: fallback, match: 'default' } : null;
+  return { font: name, installed: false };
 }
 
 // The first strong character decides: Hebrew or Arabic is right-to-left, Latin and other left-to-right scripts are not.
@@ -201,23 +150,17 @@ function fillTextDocument(textDocument: Lottie, textDocData: Lottie, textString:
 
   if (textDocData.f) {
     var resolvedFont = resolveFontName(textDocData.f);
-    if (resolvedFont) {
+    try {
       textDocument.font = resolvedFont.font;
       if (logger) {
-        if (resolvedFont.match === 'exact' || resolvedFont.match === 'unchecked') {
-          logger.log('    Font: ' + textDocData.f + ' -> ' + resolvedFont.font);
+        if (resolvedFont.installed === false) {
+          logger.log("    [Warn] Font '" + textDocData.f + "' is not installed; install it and After Effects uses it in place of its substitute");
         } else {
-          logger.log(
-            "    [Warn] Font '" +
-              textDocData.f +
-              "' is not installed; using " +
-              (resolvedFont.match === 'family' ? 'same family ' : 'default ') +
-              resolvedFont.font,
-          );
+          logger.log('    Font: ' + textDocData.f + ' -> ' + resolvedFont.font);
         }
       }
-    } else if (logger) {
-      logger.log("    [Warn] Font '" + textDocData.f + "' is not installed and no system font is available");
+    } catch (e) {
+      if (logger) logger.log("    [Warn] Font '" + textDocData.f + "' could not be set: " + e.toString());
     }
   }
 
