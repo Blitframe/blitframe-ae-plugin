@@ -115,7 +115,7 @@ export function useImports(): Imports {
         check.missingFiles.length ? 'error' : 'info',
       );
     }
-    for (const font of missingFonts) log('Font "' + font + '" is not installed: its text gets a substitute font', 'warn');
+    for (const font of missingFonts) log('Font "' + font + '" is not installed: install it and After Effects swaps it in for the substitute', 'warn');
   };
 
   const build = async (prepared: PreparedImport, origin: PickedVersion | null): Promise<number | null> => {
