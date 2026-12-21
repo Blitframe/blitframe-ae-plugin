@@ -352,13 +352,19 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
     imports.clear();
   };
 
-  const renderNew = (projectId: string, ids: string[]) =>
+  // ponytail: one request per version; a batch render call if a turn of a thousand versions strains this.
+  // A version is asked for once: the save and the end of its turn both come here, and each ask is a paid render.
+  const asked = useRef(new Set<string>());
+  const renderNew = (projectId: string, ids: string[]) => {
+    const fresh = ids.filter((id) => !asked.current.has(id));
+    fresh.forEach((id) => asked.current.add(id));
     void Promise.allSettled(
-      ids.map(async (id) => {
+      fresh.map(async (id) => {
         const { items } = await services.blitframe.listRenders(projectId, undefined, id);
         if (!items.some((r) => r.format !== 'frames' && r.status !== 'failed')) await services.blitframe.render(id);
       }),
     ).then(refreshHistory);
+  };
 
   const ended = async (a: AdRef, made: Results, unsure: string[], before: number): Promise<Results> => {
     if (deleted.current.has(a.projectId)) return { ...made, variations: [], versions: [], pending: [], failed: 0 };
@@ -375,12 +381,10 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
       versions: [...made.versions, ...found.map((v) => ({ id: v.id, number: v.number, message: v.message, variation: v.variation }))],
     };
     const { finals } = split(group, (id) => index.get(id));
-    // ponytail: a turn's versions get their videos when it made up to ten; a bigger batch, which can be a thousand, waits for a click.
-    if (finals.length <= 10)
-      renderNew(
-        a.projectId,
-        finals.filter((v) => index.get(v.id)?.renderable !== false).map((v) => v.id),
-      );
+    renderNew(
+      a.projectId,
+      finals.filter((v) => index.get(v.id)?.renderable !== false).map((v) => v.id),
+    );
     refreshHistory();
     const newest = finals[finals.length - 1];
     if (!newest) return group;
@@ -403,7 +407,30 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   };
   const endedRef = useRef(ended);
   endedRef.current = ended;
-  const chats = useMemo(() => new Chats(services, (...turn) => endedRef.current(...turn)), [services]);
+  const currentRef = useRef<VersionRow | null>(null);
+  const landed = async (a: AdRef, ids: string[]) => {
+    if (deleted.current.has(a.projectId)) return;
+    const index = indexOf(a.projectId);
+    await index.refresh().catch(() => undefined);
+    // A new row on top must not move the selection: a follow-up message would then go to another variation and restart the turn.
+    if (sameAd(adRef.current, a)) setSelected((old) => old ?? (currentRef.current ? { id: currentRef.current.id, play: false } : null));
+    refreshHistory();
+    renderNew(
+      a.projectId,
+      ids.filter((id) => index.get(id)?.renderable !== false),
+    );
+  };
+  const landedRef = useRef(landed);
+  landedRef.current = landed;
+  const chats = useMemo(
+    () =>
+      new Chats(
+        services,
+        (...turn) => endedRef.current(...turn),
+        (...saved) => void landedRef.current(...saved),
+      ),
+    [services],
+  );
   useChats(chats);
   const working = chats.working();
 
@@ -417,6 +444,7 @@ export function BlitframeView({ visible, onOpenReport }: { visible: boolean; onO
   );
   const rowsById = useMemo(() => new Map((shownVersions ?? []).map((v) => [v.id, v])), [shownVersions]);
   const current = (selected && rowsById.get(selected.id)) ?? shownVersions?.[0] ?? null;
+  currentRef.current = current;
   const ad: AdRef | null = opened && { ...opened, variation: local ? opened.variation : (current?.variation ?? 'main') };
   const mixed = useMemo(() => {
     const shapes = new Set((shownVersions ?? []).flatMap((v) => (v.composition ? [(v.composition.width / v.composition.height).toFixed(3)] : [])));

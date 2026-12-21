@@ -23,11 +23,13 @@ const send = async (page: Page, text: string) => {
   await page.locator('[data-chat-send]').click();
 };
 
-test('four requested sizes add four versions, each with its video started, without the saves the agent corrected', async ({ page }) => {
+test('four requested sizes add four versions, without the saves the agent corrected, and every save gets its video once', async ({ page }) => {
   const { errors, renders } = await open(page, 'sizes=1x1,9x16,4x5,21x9');
   await send(page, 'Make it in four sizes');
   await expect(page.locator('[data-step="blitframe_edit_project"]')).not.toHaveCount(0);
   await expect(page.locator('[data-version]')).toHaveCount(3);
+  await expect(row(page, 16)).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-chat-stop]')).toBeVisible();
   await expect(page.locator('[data-toast]')).toHaveText('4 versions are ready', { timeout: 15_000 });
   await expect(page.locator('[data-version]')).toHaveCount(7);
   for (const hidden of [14, 15]) await expect(row(page, hidden)).toHaveCount(0);
@@ -41,8 +43,8 @@ test('four requested sizes add four versions, each with its video started, witho
   await expect(page.locator('[data-player]')).toHaveAttribute('data-player', '16');
   await expect(page.locator('[data-chat-input]')).toHaveAttribute('placeholder', 'Describe a change to V16');
   await expect(page.getByText('Variations')).toHaveCount(0);
-  await expect.poll(() => new Set(renders).size).toBe(4);
-  expect(renders.length).toBe(4);
+  await expect.poll(() => new Set(renders).size).toBe(6);
+  expect(renders.length).toBe(6);
   expect(errors).toEqual([]);
 });
 
@@ -103,7 +105,7 @@ test('versions load continuously and retain the selected preview', async ({ page
   expect(errors).toEqual([]);
 });
 
-test('a few variations get their videos, and a big batch waits for a click', async ({ page }) => {
+test('new variations get their videos, a few or many', async ({ page }) => {
   const few = await open(page, 'batch=3&noVideo=1');
   await send(page, 'Make 3 looks');
   await expect(page.locator('.result-grid button')).toHaveCount(3, { timeout: 15_000 });
@@ -111,23 +113,21 @@ test('a few variations get their videos, and a big batch waits for a click', asy
   const many = await open(page, 'batch=24&noVideo=1');
   await send(page, 'Make 24 looks');
   await expect(page.locator('[data-chat-results]')).toContainText('24 versions', { timeout: 15_000 });
-  await page.waitForTimeout(2000);
-  expect(many.renders).toEqual([]);
+  await expect.poll(() => new Set(many.renders).size).toBe(24);
 });
 
-test('a big batch waits, then lists its versions without rendering them', async ({ page }) => {
+test('a big batch waits, then lists its versions and renders them', async ({ page }) => {
   const { errors, renders } = await open(page, 'batch=12&noVideo=1&pendingBatch=1');
   await send(page, 'Make 12 looks');
   const pending = page.locator('[data-chat-results] [role="status"]');
   await expect(pending).toContainText('3 of 12 ready');
   const grid = page.locator('.result-grid');
   await expect(grid.locator('button')).toHaveCount(12);
-  await expect(grid.locator('[data-no-thumb]').first()).toHaveText('No thumbnail');
   const choice = grid.getByRole('button', { name: 'Select V17 · V13-look-004 in Versions' });
   await choice.click();
   await expect(choice).toHaveAttribute('aria-pressed', 'true');
   await expect(row(page, 17)).toHaveClass(/picked/);
-  expect(renders).toEqual([]);
+  await expect.poll(() => new Set(renders).size).toBe(12);
   expect(errors).toEqual([]);
 });
 

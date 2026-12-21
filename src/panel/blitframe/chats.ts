@@ -1,4 +1,4 @@
-import { TurnResults, draftsIn, mergeBatch, originsIn, type FindVersion, type Results } from './turnResults';
+import { TurnResults, draftsIn, mergeBatch, originsIn, split, type FindVersion, type Results } from './turnResults';
 import type { VariationBatch, Version } from '../../core/blitframe/types';
 import { useSyncExternalStore } from 'react';
 import type { AgentId } from '../../core/agent/detect';
@@ -115,7 +115,17 @@ export class Chats {
   private gone = new Set<string>();
   private runs = new Map<
     string,
-    { handle: RunHandle; ad: AdRef; request: TurnRequest; before: number; launching: boolean; resumed: boolean; stopping: boolean; stopped: boolean }
+    {
+      handle: RunHandle;
+      ad: AdRef;
+      request: TurnRequest;
+      before: number;
+      launching: boolean;
+      resumed: boolean;
+      stopping: boolean;
+      stopped: boolean;
+      results?: TurnResults;
+    }
   >();
   private carried = new Map<string, ReturnType<TurnResults['earlier']> & { before: number }>();
   // A queued message gets the ad's instructions as they are when it goes, not as they were when it was written.
@@ -127,6 +137,7 @@ export class Chats {
   constructor(
     private readonly services: Services,
     private readonly ended: (ad: AdRef, made: Results, unsure: string[], before: number) => Promise<Results>,
+    private readonly landed: (ad: AdRef, ids: string[]) => void = () => undefined,
   ) {}
 
   subscribe = (fn: () => void) => {
@@ -248,9 +259,11 @@ export class Chats {
   hidden(adKey: string, all: { id: string; number: number }[], find: FindVersion): string[] {
     const messages = this.list(adKey).flatMap((e) => this.get(adKey + '/' + e.id).messages);
     const hidden = draftsIn(messages, find);
-    const since = Math.min(...[...this.runs].filter(([key]) => key.startsWith(adKey + '/')).map(([, run]) => run.before));
+    const running = [...this.runs].filter(([key]) => key.startsWith(adKey + '/')).map(([, run]) => run);
+    const since = Math.min(...running.map((run) => run.before));
     if (isFinite(since)) {
-      const sent = new Set(this.posted(messages));
+      const saved = running.flatMap((run) => (run.results ? split(run.results.group(), find).finals.map((v) => v.id) : []));
+      const sent = new Set([...this.posted(messages), ...saved]);
       hidden.push(...all.filter((v) => v.number > since && !sent.has(v.id)).map((v) => v.id));
     }
     return hidden;
@@ -372,6 +385,7 @@ export class Chats {
       resumed: false,
       stopping: false,
       stopped: false,
+      results: undefined as TurnResults | undefined,
     };
     this.runs.set(key, active);
     this.emit();
@@ -395,6 +409,8 @@ export class Chats {
     if (earlier || !unloaded) active.before = start;
     turn.before = start;
     const results = new TurnResults(ad, start, earlier);
+    active.results = results;
+    const told = new Set(this.posted([results.group()]));
     const current = this.services.connection.current;
     if (current.status !== 'signedIn' || !adKey.startsWith(current.identity.workspaceId + '/')) {
       this.queues.delete(key);
@@ -460,8 +476,12 @@ export class Chats {
             ],
           }));
         }
-        if (e.ok) results.done(e.id, e.text);
-        else results.failed(e.id);
+        if (e.ok) {
+          results.done(e.id, e.text);
+          const fresh = this.posted([results.group()]).filter((id) => !told.has(id));
+          fresh.forEach((id) => told.add(id));
+          if (fresh.length) this.landed(ad, fresh);
+        } else results.failed(e.id);
         // Codex numbers its items afresh in every turn, so only this turn's newest step with the id is the one that finished.
         update((c) => {
           let at = c.messages.length - 1;

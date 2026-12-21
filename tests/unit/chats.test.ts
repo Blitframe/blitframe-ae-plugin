@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { memoryStore } from '../../src/core/store';
 import { Chats, type Message } from '../../src/panel/blitframe/chats';
 import type { Results } from '../../src/panel/blitframe/turnResults';
@@ -16,6 +16,7 @@ const open = (
   events: AgentEvent[] = [],
   runAgent?: Services['runAgent'],
   ended: ConstructorParameters<typeof Chats>[1] = (_ad, made) => Promise.resolve(made),
+  landed?: ConstructorParameters<typeof Chats>[2],
 ) => {
   const services = {
     store: memoryStore({ ['chat.' + key]: { messages, sessions: { claude: 's-1' } } }),
@@ -27,7 +28,7 @@ const open = (
         return { done: Promise.resolve(), cancel: () => undefined };
       }),
   } as unknown as Services;
-  return new Chats(services, ended);
+  return new Chats(services, ended, landed);
 };
 const request = {
   command: 'claude',
@@ -153,5 +154,39 @@ describe('saved chats', () => {
     found({ role: 'results', variations: [], versions: [], pending: [], failed: 0 });
     await sent;
     expect(chats.get(key).messages.map((m) => m.role)).toEqual(['user', 'agent']);
+  });
+});
+
+describe('versions saved during a turn', () => {
+  const save = (tool: string, variation: string, id: string, number: number): AgentEvent[] => [
+    { kind: 'tool', id: tool, name: 'save_version', input: { variation } },
+    { kind: 'toolDone', id: tool, ok: true, text: JSON.stringify({ id, number, message: '' }) },
+  ];
+
+  it('show as each is saved, the correction in place of the one it corrects', async () => {
+    let finish = () => {};
+    const done = new Promise<void>((resolve) => (finish = resolve));
+    const landed: string[][] = [];
+    const chats = open(
+      [],
+      [],
+      (_request, onEvent) => {
+        [...save('t1', 'v1-tiktok', 'v2', 2), ...save('t2', 'v1-tiktok', 'v3', 3), ...save('t3', 'v1-square', 'v4', 4)].forEach(onEvent);
+        return { done, cancel: finish };
+      },
+      undefined,
+      (_ad, ids) => landed.push(ids),
+    );
+    const turn = chats.send(key, ad, request, () => Promise.resolve({ version: { id: 'v1', number: 1 } as never, latest: true, newest: 1 }));
+    await vi.waitFor(() => expect(landed).toEqual([['v2'], ['v3'], ['v4']]));
+    const all = [
+      { id: 'v1', number: 1, variation: 'main' },
+      { id: 'v2', number: 2, variation: 'v1-tiktok' },
+      { id: 'v3', number: 3, variation: 'v1-tiktok' },
+      { id: 'v4', number: 4, variation: 'v1-square' },
+    ];
+    expect(chats.hidden('w-1/p-1/main', all, (id) => all.find((v) => v.id === id) as never)).toEqual(['v2']);
+    finish();
+    await turn;
   });
 });
