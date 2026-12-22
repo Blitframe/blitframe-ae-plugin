@@ -3,7 +3,7 @@ import type { UpdateInfo } from '../core/update';
 import { Account } from './components/Account';
 import { Icon, type IconName } from './components/Icon';
 import { Mark } from './components/Mark';
-import { Notice } from './components/Notice';
+import { Notice, type NoticeAction } from './components/Notice';
 import { ValidatorBar } from './components/ValidatorBar';
 import { BlitframeView } from './blitframe/BlitframeView';
 import { ExportView } from './export/ExportView';
@@ -40,6 +40,7 @@ export function App() {
   const tab = TABS.some((t) => t.id === stored) ? stored : 'blitframe';
   const [, setThemeTick] = useState(0);
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
+  const [updateSeen, setUpdateSeen] = useStored<string | null>('updateSeen', null);
   const [note, setNote] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<unknown>(null);
   const [validator, setValidator] = useState<ValidatorState>(VALIDATOR_IDLE);
@@ -50,17 +51,25 @@ export function App() {
 
   const validatorApi = useMemo<ValidatorApi>(() => ({ state: validator, set: setValidator, open: () => setValidatorOpen(true) }), [validator]);
 
-  // One notice at a time: a connection error first, then a note from the account menu, then the one about an unsafe store. Each is
-  // dismissed for what it came from, so the same error after another try shows again.
+  // One notice at a time: a connection error first, then a note from the account menu, then a new version, then the one about an unsafe
+  // store. Each is dismissed for what it came from, so the same error after another try shows again. A new version is dismissed for good.
   const unsafe = connection.status === 'signedIn' && !connection.persistent;
-  const notice: { kind: 'error' | 'info'; text: string; from: unknown } | null =
+  const newer = update && update.version !== updateSeen ? update : null;
+  const notice: { kind: 'error' | 'info'; text: string; from: unknown; action?: NoticeAction } | null =
     connection.status === 'error'
       ? { kind: 'error', text: connection.message, from: connection }
       : note
         ? { kind: 'info', text: note, from: note }
-        : unsafe
-          ? { kind: 'info', text: "This computer can't keep the connection safely, so you'll connect again next time.", from: connection }
-          : null;
+        : newer
+          ? {
+              kind: 'info',
+              text: 'Version ' + newer.version + ' is available.',
+              from: newer,
+              action: { label: 'Download', run: () => services.openUrl(newer.url) },
+            }
+          : unsafe
+            ? { kind: 'info', text: "This computer can't keep the connection safely, so you'll connect again next time.", from: connection }
+            : null;
   const shown = notice && notice.from !== dismissed ? notice : null;
   const dismiss = useCallback(() => {
     setNote(null);
@@ -119,7 +128,14 @@ export function App() {
       </header>
 
       <main>
-        {shown && <Notice kind={shown.kind} text={shown.text} onDismiss={dismiss} />}
+        {shown && (
+          <Notice
+            kind={shown.kind}
+            text={shown.text}
+            action={shown.action}
+            onDismiss={newer && shown.from === newer ? () => setUpdateSeen(newer.version) : dismiss}
+          />
+        )}
         <BlitframeView visible={tab === 'blitframe' && !report} onOpenReport={openReport} />
         <ExportView visible={tab === 'export' && !report} onOpenReport={openReport} />
         {(tab === 'export' || tab === 'blitframe') && report && (

@@ -1093,8 +1093,31 @@ test('the account menu switches workspace and disconnects, and Escape closes it'
 });
 
 test('says when a newer version is out', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.open = (url) => {
+      document.documentElement.dataset.opened = String(url);
+      return null;
+    };
+  });
   await open(page, 'state=export&update=1.0.1');
   await expect(page.locator('[data-update-dot]')).toBeVisible();
+  const notice = page.locator('[data-notice]');
+  await expect(notice).toContainText('1.0.1');
+  await notice.getByRole('button', { name: 'Download' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-opened', /releases\/latest\/download\/Blitframe-AE\.zxp$/);
+  await expect(notice).toHaveCount(0);
+});
+
+test('a new version pops up until it is dismissed, once for each version', async ({ page }) => {
+  await open(page, 'state=export&update=1.0.1');
+  const notice = page.locator('[data-notice]');
+  await notice.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(notice).toHaveCount(0);
+  await open(page, 'state=export&update=1.0.1&updateSeen=1.0.1');
+  await expect(page.locator('[data-update-dot]')).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await open(page, 'state=export&update=1.0.2&updateSeen=1.0.1');
+  await expect(notice).toContainText('1.0.2');
 });
 
 test('a connection error floats over the screen and can be dismissed', async ({ page }) => {

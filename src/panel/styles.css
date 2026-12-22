@@ -1521,6 +1521,15 @@ main {
 .notice > .ico {
   margin-top: 2px;
 }
+.notice.offer {
+  align-items: center;
+}
+.notice.offer > .ico {
+  margin-top: 0;
+}
+.notice.offer p {
+  padding-top: 0;
+}
 .notice.error {
   border-color: var(--error);
 }

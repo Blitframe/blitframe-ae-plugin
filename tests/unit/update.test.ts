@@ -3,7 +3,7 @@ import type { HttpClient, HttpRequest } from '../../src/core/net/http';
 import { memoryStore } from '../../src/core/store';
 import { checkForUpdate, isNewer } from '../../src/core/update';
 
-const PAGE = 'https://blitframe.com/docs/after-effects';
+const DOWNLOAD = 'https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp';
 
 function http(status: number, body: unknown, calls: { n: number; last?: HttpRequest }): HttpClient {
   return async (request) => {
@@ -30,7 +30,7 @@ describe('update check', () => {
     const calls: { n: number; last?: HttpRequest } = { n: 0 };
     const store = memoryStore();
     const client = http(200, { tag_name: 'v2.1.57', draft: false, prerelease: false, html_url: 'https://example.com/elsewhere' }, calls);
-    expect(await checkForUpdate(client, store, '2.0.0', 1000)).toEqual({ version: '2.1.57', page: PAGE });
+    expect(await checkForUpdate(client, store, '2.0.0', 1000)).toEqual({ version: '2.1.57', url: DOWNLOAD });
     expect(await checkForUpdate(client, store, '2.0.0', 2000)).not.toBeNull();
     expect(calls.n).toBe(1);
     await checkForUpdate(client, store, '2.0.0', 1000 + 86_400_001);

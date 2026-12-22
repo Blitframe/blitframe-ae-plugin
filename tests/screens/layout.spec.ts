@@ -460,6 +460,7 @@ const SCREENS: Screen[] = [
   { name: 'signed-out-menu', state: 'export', reach: go('[data-account-menu]') },
   { name: 'connecting', state: 'connecting' },
   { name: 'connect-error', state: 'connect-error' },
+  { name: 'update-notice', state: 'export&update=1.2.13' },
   { name: 'empty', state: 'empty' },
   { name: 'import-home', state: 'import' },
   { name: 'import-signed-out', state: 'import&signedIn=0' },

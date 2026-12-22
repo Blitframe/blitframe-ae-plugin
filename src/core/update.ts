@@ -6,18 +6,18 @@ import type { KeyValueStore } from './store';
 
 // Use the permanent ID of Blitframe/blitframe-ae-plugin. The panel's HTTP client does not follow redirects after a rename.
 const LATEST_RELEASE_URL = 'https://api.github.com/repositories/1477877757/releases/latest';
-// The install page, never a link from the response: that page always points at the latest download.
-const PAGE = 'https://blitframe.com/docs/after-effects';
+// Fixed, never a link from the response. GitHub always serves the latest release's file here.
+const DOWNLOAD_URL = 'https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp';
 const DAY = 86_400_000;
 
 export interface UpdateInfo {
   version: string;
-  page: string;
+  url: string;
 }
 
 interface Checked {
   at: number;
-  info: UpdateInfo | null;
+  info: { version: string } | null;
 }
 
 interface Release {
@@ -49,11 +49,11 @@ export async function checkForUpdate(http: HttpClient, store: KeyValueStore, cur
       });
       const release = res.status === 200 ? (JSON.parse(res.body.toString('utf8')) as Release) : {};
       const version = typeof release.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
-      info = /^\d+\.\d+\.\d+$/.test(version) && release.draft !== true && release.prerelease !== true ? { version, page: PAGE } : null;
+      info = /^\d+\.\d+\.\d+$/.test(version) && release.draft !== true && release.prerelease !== true ? { version } : null;
       store.set('updateCheck', { at: now, info });
     } catch {
       return null;
     }
   }
-  return info && isNewer(info.version, current) ? info : null;
+  return info && isNewer(info.version, current) ? { version: info.version, url: DOWNLOAD_URL } : null;
 }

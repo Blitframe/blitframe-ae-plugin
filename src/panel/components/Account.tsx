@@ -117,8 +117,8 @@ export function Account({ onNote, update, compact }: { onNote: (note: string | n
           )}
           {update && (
             <>
-              <button role="menuitem" className="menu-update" onClick={run(() => services.openUrl(update.page))} data-update>
-                {'Get version ' + update.version} <Icon name="external" />
+              <button role="menuitem" className="menu-update" onClick={run(() => services.openUrl(update.url))} data-update>
+                {'Download version ' + update.version} <Icon name="download" />
               </button>
               <hr />
             </>

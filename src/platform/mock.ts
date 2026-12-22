@@ -285,6 +285,7 @@ export function createMockServices(params: URLSearchParams): Services {
       : { ...p },
   );
   const store = memoryStore({
+    updateSeen: params.get('updateSeen'),
     'agent.choice': {
       agent: null,
       picks: params.has('firstModel') ? {} : { claude: { model: 'opus', effort: '' }, codex: { model: 'gpt-astra', effort: '' } },
@@ -1206,7 +1207,10 @@ export function createMockServices(params: URLSearchParams): Services {
             : undefined,
       };
     },
-    checkUpdate: async () => (params.get('update') ? { version: params.get('update')!, page: 'https://blitframe.com/docs/after-effects' } : null),
+    checkUpdate: async () =>
+      params.get('update')
+        ? { version: params.get('update')!, url: 'https://github.com/Blitframe/blitframe-ae-plugin/releases/latest/download/Blitframe-AE.zxp' }
+        : null,
   };
 
   const auto = params.get('auto');
