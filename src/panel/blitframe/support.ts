@@ -1,5 +1,6 @@
 import type { Chat, MadeVersion } from './chats';
 import { variationTitle } from './turnResults';
+import { shownNumber, type VersionNumbers } from './versionNumbers';
 
 // Do not serialize chat storage. Tool inputs, raw output, attachment locations, sessions
 // and API identifiers are private. Free text still needs the user's review.
@@ -12,10 +13,13 @@ export function redact(text: string) {
     .replace(/(?:[a-z]:[\\/]|\\\\|(?:^|\s|["'(])\/(?:Users|home|Volumes|private|tmp|var|mnt|opt)\/)[^\n"']+/gim, '[local path]');
 }
 
-export function supportText(chat: Chat, composition: string, environment: string) {
+export function supportText(chat: Chat, composition: string, environment: string, numbers: VersionNumbers | null = null) {
   const lines = [environment, 'Composition · ' + composition];
-  const version = (v: MadeVersion) =>
-    lines.push(['Version ' + v.number, variationTitle(v.variation ?? 'main'), v.message].filter(Boolean).join(' · '));
+  const version = (v: MadeVersion) => {
+    const shown = shownNumber(numbers, v);
+    const saved = shown === v.number || !v.number ? '' : 'Number in Blitframe ' + v.number;
+    lines.push([shown ? 'Version ' + shown : 'A version', variationTitle(v.variation ?? 'main'), saved, v.message].filter(Boolean).join(' · '));
+  };
   for (const m of chat.messages) {
     lines.push('');
     switch (m.role) {
@@ -29,7 +33,7 @@ export function supportText(chat: Chat, composition: string, environment: string
               'Requested ' + t.model,
               'Reported ' + (t.actual ?? 'unknown'),
               variationTitle(t.variation),
-              t.before ? 'Latest before edit v' + t.before : '',
+              t.before ? 'Latest before edit, number in Blitframe ' + t.before : '',
               t.workingCopy ? 'Working copy ' + t.workingCopy : '',
               t.ms === undefined ? '' : t.ms + ' ms',
             ]

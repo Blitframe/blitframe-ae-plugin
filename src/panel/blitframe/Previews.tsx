@@ -6,6 +6,8 @@ import type { Renders } from './useRenders';
 
 interface Preview {
   poster?: string;
+  // Not known yet: its video is on its way, or could not be asked for.
+  waiting?: boolean;
   expires: number;
 }
 
@@ -59,6 +61,7 @@ export class Previews {
         if (!data.poster) {
           const page = await this.api.listRenders(this.project, signal, id).catch(() => null);
           const output = page?.items.find((r) => r.versionId === id && r.status === 'succeeded' && r.output?.posterUrl)?.output;
+          data.waiting = !output && (!page || page.items.some((r) => r.format !== 'frames' && (r.status === 'queued' || r.status === 'rendering')));
           if (output?.posterUrl) {
             data.poster = output.posterUrl;
             data.expires = Math.min(data.expires, Date.parse(output.expiresAt) - 60_000);
@@ -90,7 +93,10 @@ export function ResultPreview({
   const root = useRef<HTMLSpanElement>(null);
   const [preview, setPreview] = useState<(Preview & { id: string }) | null>(null);
   const poster = id ? renders.posterById(id) : null;
-  const needsPoster = id && !poster && renders.hasOlder;
+  const status = id && renders.videoOf(id)?.status;
+  const known = id && (renders.starting(id) || status === 'queued' || status === 'rendering');
+  const needsPoster = id && !poster && !known && renders.hasOlder;
+  const [look, setLook] = useState(0);
   useEffect(() => {
     const element = root.current;
     if (!element || !id || !needsPoster) return;
@@ -104,13 +110,18 @@ export function ResultPreview({
       observer.disconnect();
       stop?.();
     };
-  }, [id, previews, needsPoster]);
+  }, [id, previews, needsPoster, look]);
   const own = preview?.id === id ? preview : id ? previews.get(id) : undefined;
   const url = poster || own?.poster;
   const [failed, setFailed] = useState<string>();
-  const status = id && renders.videoOf(id)?.status;
-  const rendering = id && (renders.starting(id) || status === 'queued' || status === 'rendering');
-  const loading = rendering || (needsPoster && !own);
+  const again = needsPoster && own?.waiting ? own : null;
+  useEffect(() => {
+    if (!again) return;
+    const timer = setTimeout(() => setLook((n) => n + 1), 5000);
+    return () => clearTimeout(timer);
+  }, [again]);
+  const rendering = known || !!again;
+  const loading = id && (rendering || !renders.read || (needsPoster && !own));
   const label = rendering ? 'Rendering preview' : 'Loading preview';
   return (
     <>

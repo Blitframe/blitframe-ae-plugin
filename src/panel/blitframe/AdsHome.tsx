@@ -1,6 +1,6 @@
 import { NoThumbnail } from './NoThumbnail';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { Project } from '../../core/blitframe/types';
+import type { Project, Render } from '../../core/blitframe/types';
 import { ago } from '../../core/format';
 import { Icon } from '../components/Icon';
 import { Pager, useCursorPage } from '../components/Paging';
@@ -9,6 +9,7 @@ import { useServices } from '../services';
 import type { AdRef } from './chats';
 import type { OpenFolder } from './openFolder';
 import type { Upload } from './UploadTask';
+import { pendingVideo } from './useRenders';
 
 const COLUMN = 180;
 const GAP = 12;
@@ -21,6 +22,34 @@ export interface AdState {
   ready: string | null;
 }
 
+// The workspace's newest videos, for compositions that have no picture yet; null until they are read.
+function useVideos(needed: boolean, key: string): Render[] | null {
+  const { blitframe } = useServices();
+  const [videos, setVideos] = useState<Render[] | null>(null);
+  useEffect(() => {
+    if (!needed) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void (async () => {
+      while (!signal.aborted)
+        try {
+          const { items } = await blitframe.listRenders(undefined, signal);
+          if (signal.aborted) return;
+          setVideos(items.filter((r) => r.format !== 'frames'));
+          const next = items.filter(pendingVideo).pop();
+          if (!next) return;
+          await blitframe.waitRender(next.id, signal);
+        } catch {
+          if (signal.aborted) return;
+          setVideos((v) => v ?? []);
+          await new Promise((resolve) => setTimeout(resolve, 5000));
+        }
+    })();
+    return () => controller.abort();
+  }, [needed, key, blitframe]);
+  return videos;
+}
+
 // The workspace's ads, newest first, with what is going on in each: an agent working, a version that finished while the person was
 // elsewhere, an upload.
 export function AdsHome({
@@ -30,8 +59,10 @@ export function AdsHome({
   onBack,
   onMove,
   tick,
+  rendersTick,
   stateOf,
   inAfterEffects,
+  awaited,
   uploads,
   onOpenUpload,
   creating,
@@ -48,8 +79,11 @@ export function AdsHome({
   onBack: () => void;
   onMove: (list: Project[]) => void;
   tick: number;
+  rendersTick: number;
   stateOf: (projectId: string) => AdState;
   inAfterEffects: Set<string>;
+  // The version's video was asked for and is not in the list yet.
+  awaited: (versionId: string, seen: Render[]) => boolean;
   uploads: Upload[];
   onOpenUpload: (a: AdRef) => void;
   creating: boolean;
@@ -69,6 +103,7 @@ export function AdsHome({
     q ? 200 : 0,
   );
   const list = page?.items ?? null;
+  const videos = useVideos(!!list?.some((p) => !p.thumbnailUrl && p.headVersionId), tick + '/' + rendersTick);
   const home = useRef<HTMLDivElement>(null);
   useEffect(() => {
     home.current?.scrollTo({ top: 0 });
@@ -100,6 +135,9 @@ export function AdsHome({
 
   const card = (p: Project) => {
     const s = stateOf(p.id);
+    const video = p.thumbnailUrl ? null : videos?.find((r) => r.projectId === p.id && (pendingVideo(r) || r.output?.posterUrl));
+    const picture = p.thumbnailUrl ?? video?.output?.posterUrl;
+    const coming = !picture && p.headVersionId && (video || !videos || awaited(p.headVersionId, videos));
     const sub = s.working ? 'Working…' : s.ready ? s.ready : p.headVersionId ? 'Made ' + ago(Date.parse(p.createdAt)) : 'No versions yet';
     return (
       <div
@@ -110,7 +148,13 @@ export function AdsHome({
         data-ad-card={p.id}
       >
         <span className="ad-thumb" style={{ aspectRatio: String(1 / shapeOf(p)) }}>
-          {p.thumbnailUrl ? <img loading="lazy" decoding="async" src={p.thumbnailUrl} alt="" /> : <NoThumbnail />}
+          {picture ? (
+            <img loading="lazy" decoding="async" src={picture} alt="" />
+          ) : coming ? (
+            <Icon name="spinner" className="spin" />
+          ) : (
+            <NoThumbnail />
+          )}
           {inAfterEffects.has(p.id) && <span className="v-tag here">In After Effects</span>}
           <input
             type="checkbox"

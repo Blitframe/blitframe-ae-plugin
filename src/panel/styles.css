@@ -3118,6 +3118,9 @@ button.ad-name:hover:not(:disabled) {
 .chat-steps-line > .ico:first-child {
   color: var(--ok);
 }
+.chat-steps-line.failed > .ico:first-child {
+  color: var(--warning);
+}
 .chat-steps {
   min-width: 0;
   display: flex;
@@ -3462,6 +3465,13 @@ button.ad-name:hover:not(:disabled) {
   align-items: center;
   color: var(--muted);
   flex: none;
+}
+.v-main .preview-loading {
+  justify-content: center;
+  width: 64px;
+  height: 36px;
+  border-radius: 3px;
+  background: var(--surface-2);
 }
 .bf-chat[data-compact] .chat-version-pick .v-thumb {
   width: 50px;
@@ -3953,6 +3963,9 @@ button.files-back {
 }
 .chat-step.running .muted {
   font-variant-numeric: tabular-nums;
+}
+.chat-step.running[data-chat-working] {
+  align-items: flex-start;
 }
 .chat-file button.icon {
   width: 18px;

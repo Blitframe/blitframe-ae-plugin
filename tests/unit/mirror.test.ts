@@ -551,6 +551,29 @@ describe('mirror edge cases', () => {
     }
   });
 
+  it('keeps the picture of the version and another file of that name apart', async () => {
+    const { mirror, file, clean } = setup();
+    const data = JSON.stringify({ assets: [{ id: 'image_0', u: 'images/', p: 'logo.png' }] });
+    const files = { 'data.json': data, 'images/logo.png': 'old logo' };
+    const v = version('version-1', 'sunday', files);
+    const { server, api } = await serving(files);
+    const { api: save, http, edits } = saver(v);
+    const fresh = file('logo.png', 'new logo');
+    try {
+      const copy = await mirror.prepare(api(v), { projectId: 'sunday', id: 'version-1', variation: 'main' }, signal);
+      const { assets } = JSON.parse(node.fs.readFileSync(copy!.file, 'utf8'));
+      mirror.learn('sunday', { 'images/logo.png': fresh });
+      node.fs.writeFileSync(copy!.file, JSON.stringify({ assets: [...assets, { id: 'image_1', u: '', p: fresh }] }));
+      await mirror.save(save, http, { projectId: 'sunday', variation: 'main', file: copy!.file, message: 'm' });
+      const saved = JSON.parse(edits[0].files[0].content!).assets.map((a: { u: string; p: string }) => a.u + a.p);
+      expect(saved).toEqual(['images/logo.png', 'images/logo-2.png']);
+      expect(edits[0].files.map((f) => f.path)).toEqual(['data.json', 'images/logo-2.png']);
+    } finally {
+      await server.close();
+      clean();
+    }
+  });
+
   it('keeps asset copies when a working file cannot be read, and forgets projects left untouched for a month', async () => {
     const { mirror, clean } = setup();
     const data = JSON.stringify({ assets: [{ id: 'image_0', u: 'images/', p: 'x.png' }] });

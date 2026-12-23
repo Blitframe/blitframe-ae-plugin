@@ -116,6 +116,7 @@ export type RenderStatus = 'queued' | 'rendering' | 'succeeded' | 'failed' | 'ca
 
 export interface Render {
   id: string;
+  projectId?: string;
   versionId: string | null;
   format: 'mp4' | 'hls' | 'frames';
   status: RenderStatus;

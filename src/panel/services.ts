@@ -114,7 +114,8 @@ export interface BlitframeService {
   ): Promise<Published>;
   fetch(versionId: string, target: string, options: { signal?: AbortSignal; onProgress?: (p: FetchProgress) => void }): Promise<string>;
   // The project's renders, newest first.
-  listRenders(projectId: string, signal?: AbortSignal, versionId?: string, before?: string | null): Promise<Page<Render>>;
+  // Without a project, the newest of the workspace.
+  listRenders(projectId: string | undefined, signal?: AbortSignal, versionId?: string, before?: string | null): Promise<Page<Render>>;
   render(versionId: string): Promise<Render>;
   // Answers when the render finishes or after about 20 seconds, whichever is first.
   waitRender(renderId: string, signal?: AbortSignal): Promise<Render>;
@@ -157,6 +158,8 @@ export interface Services {
   files: FileService;
   history: History;
   store: KeyValueStore;
+  // The versions' numbers and drafts, which Blitframe does not keep and the panel must not lose.
+  records: KeyValueStore;
   chooseFolder(title: string, start?: string): string | null;
   chooseFile(title: string, start?: string, types?: string[]): string | null;
   chooseFiles(title: string): string[];

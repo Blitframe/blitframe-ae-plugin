@@ -36,10 +36,10 @@ import { startRelay } from '../core/agent/relay';
 import { uploadFile } from '../core/blitframe/transfer';
 import { discoverModels } from '../core/agent/models';
 import { layoutNotes, outline } from '../core/blitframe/layout';
-import { openTerminal, runAgent, type RunHandle } from '../core/agent/run';
+import { messageOf, openTerminal, runAgent, selectedText, type RunHandle } from '../core/agent/run';
 import type { NodeApis, ZipModules } from '../core/node';
 import { readProject } from '../core/project/reader';
-import { localStore } from '../core/store';
+import { fileStore, localStore } from '../core/store';
 import { writeEmbeddedImages } from '../core/files/embedded';
 import type { HostApi, Services } from '../panel/services';
 import { copyText } from './clipboard';
@@ -345,6 +345,7 @@ export async function createCepServices(): Promise<Services> {
     },
     history,
     store,
+    records: fileStore(node, node.path.join(stateFolder, 'versions')),
     chooseFolder: (title, start) => dialog(true, title, start),
     chooseFile: (title, start, types) => dialog(false, title, start, types),
     chooseFiles: (title) => {
@@ -457,6 +458,11 @@ export async function createCepServices(): Promise<Services> {
                         description: 'Start from this version of the project instead of the latest of the variation.',
                       },
                       name: { type: 'string', description: 'An optional label for the version.' },
+                      moveHead: {
+                        type: 'boolean',
+                        description:
+                          'Default true. False saves a draft: it renders by its id and leaves the variation and the Versions list as they are.',
+                      },
                     },
                     required: ['file', 'variation', 'message'],
                   },
@@ -479,10 +485,12 @@ export async function createCepServices(): Promise<Services> {
                           expectedHeadVersionId: text(args.expectedHeadVersionId),
                           restoreFromVersionId: text(args.restoreFromVersionId),
                           name: text(args.name),
+                          moveHead: args.moveHead !== false,
                         },
                         controller.signal,
                       );
-                      return JSON.stringify(original ? { ...version, layoutNotes: checked(original, file) } : version);
+                      // Claude Code puts an answer over 25,000 tokens in a file, and then the panel cannot tell what was saved.
+                      return JSON.stringify({ ...version, files: undefined, ...(original ? { layoutNotes: checked(original, file) } : {}) });
                     } catch (err) {
                       if (err instanceof ApiError) throw new Error(err.code + ': ' + err.message);
                       throw err;
@@ -512,13 +520,7 @@ export async function createCepServices(): Promise<Services> {
                 map = '';
               }
             const turn =
-              (request.base
-                ? '\nSelected version: ' +
-                  request.base.id +
-                  (request.base.latest
-                    ? ', the latest of its variation. Pass it as expectedHeadVersionId in the first save to that variation. On head_moved, read the latest version again.'
-                    : ', not the latest of its variation. Start from it: pass it as restoreFromVersionId in the first save to that variation, without expectedHeadVersionId.')
-                : '') +
+              (request.base ? '\n' + selectedText(request.base) : '') +
               (copy
                 ? '\nWorking file, already that version: ' +
                   JSON.stringify(copy.file) +
@@ -541,9 +543,7 @@ export async function createCepServices(): Promise<Services> {
                       ' and save it with save_version.'
                   : '');
             const instructions = request.instructions + turn;
-            // A resumed chat goes by what it remembers over its instructions, and someone else may have made versions since its last turn.
-            const lead = request.agent === 'codex' ? instructions : turn.trim();
-            const prompt = request.session && lead ? lead + '\n\n' + request.prompt : request.prompt;
+            const prompt = messageOf({ ...request, instructions });
             inner = runAgent(node, { ...request, instructions, prompt, mcpUrl: relay.url, localMcpUrl: local?.url }, onEvent);
             await inner.done;
           } finally {

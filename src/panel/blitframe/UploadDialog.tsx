@@ -41,11 +41,13 @@ export function UploadDialog({
   }, [text]);
   const comp = comps.find((c) => c.id === compId) ?? null;
   const [customName, setName] = useState<string | null>(null);
-  const name = customName ?? comp?.name ?? '';
+  // A version opened from the list is named after its number there, which is not part of the name its team sees.
+  const link = comp && linkOf(comp);
+  const opened = link?.folderId != null && link.projectName;
+  const name = customName ?? (opened && comp!.name.replace(/ V\d+$/, '') === opened ? opened : (comp?.name ?? ''));
   const [selection, setSelection] = useState<string | null>(null);
   const choices: AdRef[] = [];
   if (openAd) {
-    const link = comp && linkOf(comp);
     if (link) choices.push({ projectId: link.projectId, name: link.projectName, variation: link.variation });
     if (link?.projectId !== openAd.projectId) choices.push(openAd);
     else if (link.variation !== openAd.variation) choices.unshift(openAd);

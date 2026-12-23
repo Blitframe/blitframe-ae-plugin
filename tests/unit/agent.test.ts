@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { agentArgs, openTerminal, parseLine, runAgent, userLine, type RunRequest } from '../../src/core/agent/run';
+import { agentArgs, messageOf, openTerminal, parseLine, runAgent, selectedText, userLine, type RunRequest } from '../../src/core/agent/run';
 import { alive, node, tempDir } from './support';
 
 const request: RunRequest = {
@@ -23,7 +23,9 @@ describe('agent runs', () => {
     const claude = agentArgs({ ...request, localMcpUrl: 'http://127.0.0.1:5001/local-secret' });
     const config = JSON.parse(claude[claude.indexOf('--mcp-config') + 1]);
     expect(Object.keys(config.mcpServers)).toEqual(['blitframe', 'local']);
-    expect(config.mcpServers.local).toEqual({ type: 'http', url: 'http://127.0.0.1:5001/local-secret' });
+    expect(config.mcpServers.local).toMatchObject({ type: 'http', url: 'http://127.0.0.1:5001/local-secret' });
+    // Claude Code's own limit is 60 seconds, less than a save of a large composition takes.
+    for (const { timeout } of Object.values<{ timeout: number }>(config.mcpServers)) expect(timeout).toBeGreaterThan(60_000);
     expect(Object.keys(JSON.parse(agentArgs(request)[agentArgs(request).indexOf('--mcp-config') + 1]).mcpServers)).toEqual(['blitframe']);
     const codex = agentArgs({ ...request, agent: 'codex', localMcpUrl: 'http://127.0.0.1:5001/local-secret' });
     expect(codex).toContain('mcp_servers.local.url="http://127.0.0.1:5001/local-secret"');
@@ -50,6 +52,18 @@ describe('agent runs', () => {
     expect(again.slice(-2)).toEqual(['t-1', 'Make the can red']);
   });
 
+  it('repeats the instructions in a later message of a chat, since a resumed one keeps those it began with', () => {
+    expect(messageOf(request)).toBe('Make the can red');
+    expect(messageOf({ ...request, session: 's-1' })).toMatch(/Work on Summer Sale\n\nMake the can red$/);
+  });
+
+  it('names the version a save must follow, also when the work goes on from a draft', () => {
+    const base = { id: 'the-draft', projectId: 'p-1', latest: false, variation: 'main' };
+    expect(selectedText({ ...base, id: 'the-head', latest: true })).toMatch(/the-head.*expectedHeadVersionId/s);
+    expect(selectedText({ ...base, head: 'the-head' })).toMatch(/the-draft.*restoreFromVersionId.*the-head as expectedHeadVersionId/s);
+    expect(selectedText(base)).toMatch(/without expectedHeadVersionId/);
+  });
+
   it('gives Claude the message on its input, not its command line', () => {
     const args = agentArgs({ ...request, prompt: '-50% everywhere' });
     expect(args.join(' ')).not.toContain('-50% everywhere');
@@ -65,6 +79,25 @@ describe('agent runs', () => {
         expect(args.indexOf('--')).toBeLessThan(args.length - 1);
         expect(args.indexOf('--')).toBeGreaterThan(args.lastIndexOf('--resume'));
       }
+  });
+
+  it('tells what an agent does between its steps, and not what its helpers do', () => {
+    const starts = (content_block: object, parent_tool_use_id: string | null = null) =>
+      parseLine(
+        'claude',
+        JSON.stringify({ type: 'stream_event', parent_tool_use_id, event: { type: 'content_block_start', index: 0, content_block } }),
+      );
+    expect(agentArgs(request)).toContain('--include-partial-messages');
+    expect(starts({ type: 'thinking', thinking: '' })).toEqual([{ kind: 'doing', what: 'thinking' }]);
+    expect(starts({ type: 'tool_use', id: 't1', name: 'Bash', input: {} })).toEqual([{ kind: 'doing', what: 'scripting' }]);
+    expect(starts({ type: 'tool_use', id: 't1', name: 'PowerShell', input: {} })).toEqual([{ kind: 'doing', what: 'scripting' }]);
+    expect(starts({ type: 'tool_use', id: 't2', name: 'mcp__local__save_version', input: {} })).toEqual([{ kind: 'doing', what: 'working' }]);
+    expect(starts({ type: 'text', text: '' })).toEqual([{ kind: 'doing', what: 'writing' }]);
+    expect(starts({ type: 'thinking', thinking: '' }, 't9')).toEqual([]);
+    expect(
+      parseLine('claude', JSON.stringify({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', index: 0 } })),
+    ).toEqual([]);
+    expect(parseLine('codex', '{"type":"turn.started"}')).toEqual([{ kind: 'doing', what: 'thinking' }]);
   });
 
   it("reads Claude Code's stream into chat events", () => {
@@ -157,6 +190,8 @@ it('says it answered once Codex ends its turn, while it is still closing', async
   expect(run.answered?.()).toBe(false);
   child.stdout.emit('data', '{"type":"turn.completed"}\n');
   expect(run.answered?.()).toBe(true);
+  child.stdout.emit('data', '{"type":"turn.started"}\n');
+  expect(run.answered?.()).toBe(false);
   child.emit('close', 0);
   await run.done;
 });

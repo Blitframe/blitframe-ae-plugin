@@ -7,11 +7,13 @@ import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
 import { useServices } from '../services';
 import { Markdown } from './markdown';
-import { useChats, type AdRef, type Attached, type Chats, type Step, type TurnBase, type TurnRequest } from './chats';
+import { useChats, type AdRef, type Attached, type Chats, type Instructions, type Message, type TurnBase, type TurnRequest } from './chats';
 import { nameOf, ProjectFiles } from './ProjectFiles';
 import { MediaPreview } from './MediaPreview';
 import { split, variationTitle, type Final, type VersionRow } from './turnResults';
+import { cap, changes, DOING, progressText, stepText, wentWrong } from './stepText';
 import type { UploadStatus } from './UploadTask';
+import { lastNumber, type VersionNumbers } from './versionNumbers';
 
 interface Choice {
   agent: AgentId | null;
@@ -20,44 +22,21 @@ interface Choice {
 
 const PLAN: Record<AgentId, string> = { claude: 'Claude', codex: 'ChatGPT', gemini: 'Google' };
 
-const STEP_NAMES: Record<string, string> = {
-  create_variation: 'Prepared a version',
-  create_variation_batch: 'Started a batch of versions',
-  get_variation_batch: 'Checked the versions',
-  list_variations: 'Read its versions',
-  get_project: 'Read the composition',
-  inspect_layers: 'Read its layers',
-  get_version: 'Read a version',
-  list_versions: 'Read its versions',
-  list_project_files: 'Read its files',
-  read_file: 'Read a file',
-  edit_project: 'Made a new version',
-  save_version: 'Saved a version',
-  create_upload: 'Prepared a file',
-  complete_upload: 'Finished uploading',
-  get_file_url: 'Located a file',
-  render: 'Started a render',
-  render_frames: 'Rendered stills to check',
-  get_render: 'Checked the render',
-  create_render_link: 'Made a render link',
-  list_fonts: 'Looked up fonts',
-  get_usage: 'Checked the plan',
-  read_docs: 'Read the docs',
-  read_data_json_reference: 'Read the format reference',
-};
-
 export interface TurnContext {
   empty: boolean;
   here: number | null;
   selected?: VersionRow;
   rows: VersionRow[];
+  numbers?: VersionNumbers | null;
+  partial?: boolean;
 }
 
 const nameVersion = (v: VersionRow) => 'V' + v.number + (v.title ? ' (' + v.title + ')' : '');
 
 const LISTED = 40;
 
-export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnContext): string {
+export function instructions(ad: AdRef, { empty, here, selected, rows, numbers = null, partial = false }: TurnContext): string {
+  const unlisted = rows[LISTED]?.number;
   return [
     'You work on one composition in Blitframe through the blitframe MCP tools, as the person signed in to Blitframe for After Effects.',
     'It is "' +
@@ -72,15 +51,30 @@ export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnCon
         : (selected ? ' The user has ' + nameVersion(selected) + ' selected. A request applies to that version unless it names another.' : '') +
           (here ? ' V' + here + ' is open in After Effects.' : '')),
     'Work only on this project.',
-    'The user sees one list, Versions, where every result is V1, V2, V3 and so on, whichever variation holds it. For each variation it shows only the last version saved in a request.',
-    'A request adds exactly one version to that list for each result it asks for.',
-    'When asked for alternatives, other sizes or several results, give each result its own variation: create_variation or create_variation_batch from the version it is based on (fromVersionId), which stays unchanged. Name it "v", the number of that version, "-" and a short description of what makes it different, with a short suffix if the name is taken. For a batch, check get_variation_batch and report partial failures.',
-    'Save each result once, when it is finished. Save a correction of your own work to the same variation, never to a new one, and never save two separate results to one variation in a request.',
+    'The user sees one list, Versions, where every result is V1, V2, V3 and so on, whichever variation holds it. A request adds exactly one version to that list for each result it asks for, and each appears as soon as it is saved.',
+    'New results are numbered in the order of their first save' +
+      (numbers && !partial ? ', from V' + (Math.max(lastNumber(numbers), rows[0]?.number ?? 0) + 1) : '') +
+      '. A correction in the same request replaces the version it corrects and keeps its number.' +
+      (numbers ? ' The number a tool returns counts every save: never give it to the user.' : ''),
+    'When asked for alternatives, other sizes or several results, give each result its own variation: create_variation or create_variation_batch from the version it is based on (fromVersionId), which stays unchanged. Name it with a short description of what makes it different and no version number, with a short suffix if the name is taken. For a batch, wait for get_variation_batch before you save another result, so that its versions get their numbers first, and report partial failures.',
+    'Save each result once, when it is finished. To look at unfinished work, save it with moveHead false: a draft renders by its id and never reaches the list. To keep a draft as it is, call edit_project with restoreFromVersionId set to its id and a message that says what changed. Save a correction of your own work to the same variation, never to a new one, and never save two separate results to one variation in a request.',
     ...(rows.length
       ? [
           (rows.length > LISTED
-            ? 'The Versions list has ' + rows.length + ' versions. Its ' + LISTED + ' newest (list_variations and list_versions give the rest): '
-            : 'Every version in the Versions list, newest first: ') +
+            ? 'The Versions list has ' +
+              rows.length +
+              ' versions. ' +
+              (numbers && unlisted > numbers.base
+                ? 'The tools number V' +
+                  (numbers.base + 1) +
+                  ' to V' +
+                  unlisted +
+                  ' differently: never look one of those up by its number, ask the user to select it in the list. '
+                : '') +
+              'Its ' +
+              LISTED +
+              ' newest (list_variations and list_versions give the rest): '
+            : 'Every version in the Versions list, highest number first: ') +
             rows
               .slice(0, LISTED)
               .map(
@@ -98,7 +92,7 @@ export function instructions(ad: AdRef, { empty, here, selected, rows }: TurnCon
             '.',
         ]
       : []),
-    'Every save makes the next version of one variation, so always pass the variation. edit_project can replace text, images and video. Any change can be made in the working file this message names and saved with save_version, which uploads it and any new files.',
+    'Every save but a draft makes the next version of one variation, so always pass the variation. edit_project can replace text, images and video. Any change can be made in the working file this message names and saved with save_version, which uploads it and any new files.',
     'The working file is the selected version with each asset path replaced by the path of that file on this computer. Keep those paths, and add a file as an asset whose p is its full path and u is empty. Read and write it as UTF-8. Never write data.json out in a tool call: it is large and slow to send. A working file path from an earlier message is stale unless this message names it too.',
     "The files those paths point at are the user's originals: never edit, move or delete one. To change one for the project, change a copy and point the asset at the copy.",
     'Render whenever it helps, stills or video, for example to see your own work or check a product. A render shows a saved version.',
@@ -113,7 +107,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp)$/i;
 function attachedText(files: Attached[]): string {
   if (!files.length) return '';
   return (
-    '\n\nAttached files, each with its path on this computer. An uploadId is for a swap through edit_project and serves one edit within an hour.\n' +
+    '\n\nAttached files, each with its path on this computer. An uploadId is for a swap through edit_project and serves one edit within an hour. A draft counts as that edit: continue from the draft, or upload the file again.\n' +
     files.map((f) => '- ' + nameOf(f.path) + ': ' + (f.upload ? 'uploadId ' + f.upload : 'not uploaded') + ', ' + f.path).join('\n')
   );
 }
@@ -134,17 +128,7 @@ const elapsed = (ms: number) => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 };
 
-// A failed read is the agent finding its way and costs nothing; a failed change means the person did not get what they asked for.
-const changes = (s: Step) => /(?:^|__|blitframe_)(?:edit_project|save_version|render|create_render_link)$/.test(s.name);
-
-function stepText(s: Step): string {
-  if (s.name === 'command' || s.name === 'Bash') return 'Worked on local files';
-  if (s.name === 'TodoWrite') return 'Updated the plan';
-  if (s.name === 'Read') return 'Read a file';
-  if (s.name === 'Write') return 'Saved a file';
-  const name = s.name.replace(/^blitframe_/, '');
-  return STEP_NAMES[name] ?? cap(name.replace(/_/g, ' '));
-}
+const busy = (m: Message) => m.role === 'steps' && m.steps.some((s) => s.state === 'running');
 
 // The chats with the agent on this computer about one ad. An ad has several; each keeps the agent's own conversation, so a later
 // message continues where the last one stopped, and two can run at once since each change is a version of its own.
@@ -160,10 +144,11 @@ export function ChatView({
   folder,
   disabled,
   linked,
-  hereNumber,
   selected,
-  rows,
+  chosen,
   baseFor,
+  baseThen,
+  describe,
   onFirstMessage,
   onOpenVersion,
   selection,
@@ -177,10 +162,12 @@ export function ChatView({
   folder: string | null;
   disabled: boolean;
   linked: ReadonlyMap<string, { comp: { name: string }; versionId: string | null }>;
-  hereNumber: (variation: string) => number | null;
   selected?: VersionRow;
-  rows: VersionRow[];
+  // The person's own choice, not where the panel left the selection.
+  chosen: boolean;
   baseFor: (ad: AdRef, selected?: VersionRow) => () => Promise<TurnBase | undefined>;
+  baseThen: (ad: AdRef, selected?: VersionRow) => () => Promise<TurnBase | undefined>;
+  describe: Instructions;
   onFirstMessage: (text: string) => void;
   onOpenVersion: (versionId: string, replace: boolean) => void;
   selection: ChatSelection;
@@ -202,6 +189,9 @@ export function ChatView({
   const key = adKey + '/' + chatId;
   const current = chats.get(key);
   const running = chats.running(key);
+  const ending = chats.ending(key);
+  // Whether the person selected another version than the one the running request began with, or its results are what comes next.
+  const another = chosen && selected?.id !== chats.startOf(key);
   const cut = chats.cutOff(key);
   const setDraft = (text: string) => chats.editDraft(composer, { text });
   const setFiles = (update: (all: Attached[]) => Attached[]) => chats.editDraft(composer, { files: update(composer.files) });
@@ -290,14 +280,6 @@ export function ChatView({
   const effort = pick && efforts.includes(pick.effort) ? pick.effort : efforts.includes('medium') ? 'medium' : '';
   const label = model ? agent?.name + ' · ' + model.name : outdated ? 'Update ' + agent.name : loaded ? 'Choose model' : 'Loading models…';
   const canSend = !!model && !!agent?.command && !disabled && !files.some((f) => f.upload === null && !f.failed);
-  const describe = (target: AdRef) => {
-    const version = selected?.variation === target.variation ? selected : rows.find((v) => v.variation === target.variation);
-    return instructions({ ...target, name: ad.name }, { empty, here: hereNumber(target.variation), selected: version, rows });
-  };
-  const latest = useRef(describe);
-  useEffect(() => {
-    latest.current = describe;
-  });
 
   const submit = (typed: string, attached: Attached[]) => {
     const text = typed.trim();
@@ -312,7 +294,7 @@ export function ChatView({
       command: agent.command,
       agent: agent.id,
       prompt: text + attachedText(attached),
-      instructions: upload ? '' : describe(chats.target(key) ?? ad),
+      instructions: '',
       session: current.sessions[agent.id] ?? null,
       model: model.id,
       effort,
@@ -320,16 +302,18 @@ export function ChatView({
     };
     lastAttachments.current = attached;
     if (upload) {
-      chats.waitForUpload(adKey, chatId, { shown, request }, attached);
+      chats.waitForUpload(adKey, chatId, { shown, request, files: attached });
       input.current?.focus();
       return true;
     }
     store.set('chat.last.' + adKey, chatId);
     const target = chats.target(key);
-    if (target) chats.correct(key, target, { shown, request }, baseFor(target), () => latest.current(target));
+    if (target && chats.closing(key))
+      chats.correct(key, ad, { shown, request, files: attached }, (another ? baseFor : baseThen)(ad, selected), describe);
+    else if (target) chats.correct(key, target, { shown, request, files: attached }, baseFor(target), describe);
     else {
       if (!entries.length) onFirstMessage(text);
-      void chats.send(key, ad, request, baseFor(ad, selected), shown);
+      void chats.send(key, ad, request, baseFor(ad, selected), shown, describe);
     }
     return true;
   };
@@ -365,7 +349,7 @@ export function ChatView({
   };
   const last = current.messages[current.messages.length - 1];
   // One spinner at a time: the step's own while it runs, else the working line's.
-  const stepRunning = last?.role === 'steps' && last.steps.some((st) => st.state === 'running');
+  const stepRunning = current.messages.some(busy);
 
   const versionCard = (v: Final, i: number) => {
     const listed = selection.find(v.id);
@@ -374,9 +358,10 @@ export function ChatView({
     const here = linked.get(v.variation);
     const replaceName = here?.comp.name;
     const active = selection.version === v.id;
-    const label = v.number ? 'Version ' + v.number : 'New version';
+    const number = selection.number(v);
+    const label = number ? 'Version ' + number : 'New version';
     return (
-      <div className="chat-version" key={i} data-chat-version={v.number}>
+      <div className="chat-version" key={i} data-chat-version={number}>
         <button
           className="chat-version-pick"
           aria-label={'Select ' + label + ' in Versions'}
@@ -427,6 +412,8 @@ export function ChatView({
     );
   };
   const target = chats.target(key);
+  const working = agents.find((a) => a.id === chats.agent(key)) ?? agent;
+  const progress = running ? chats.progress(key, selection.listed) : null;
 
   return (
     <div
@@ -505,7 +492,7 @@ export function ChatView({
               </div>
             );
           if (m.role === 'stopped')
-            return (
+            return cut && i === current.messages.length - 1 ? null : (
               <div className="chat-msg muted" key={i} data-chat-msg="stopped">
                 Stopped
               </div>
@@ -517,7 +504,8 @@ export function ChatView({
               </div>
             );
           if (m.role === 'results') {
-            const { finals } = split(m, selection.find);
+            const { finals } = split(m, selection.listed);
+            finals.sort((a, b) => (selection.number(a) ?? Infinity) - (selection.number(b) ?? Infinity) || 0);
             if (finals.length === 1 && !m.pending.length && !m.failed) return versionCard(finals[0], i);
             return (
               <ChatResults
@@ -534,14 +522,19 @@ export function ChatView({
           }
           if (m.role === 'version')
             return selection.hidden.has(m.version.id) ? null : versionCard({ ...m.version, variation: m.version.variation ?? 'main' }, i);
-          const live = !!running && i === current.messages.length - 1;
-          const failed = m.steps.some((s) => s.state === 'failed' && changes(s));
+          const live = !!running && (i === current.messages.length - 1 || busy(m));
+          const failed = wentWrong(m.steps);
           if (!live && !open.has(i))
             return (
-              <button className="chat-steps-line" key={i} onClick={() => setOpen(new Set(open).add(i))} data-chat-steps="folded">
+              <button
+                className={'chat-steps-line' + (failed ? ' failed' : '')}
+                key={i}
+                onClick={() => setOpen(new Set(open).add(i))}
+                data-chat-steps="folded"
+              >
                 <Icon name={failed ? 'warn' : 'ok'} />
-                <span className="ellipsis" title={stepText(m.steps[m.steps.length - 1])}>
-                  {m.steps.length === 1 ? '1 step' : m.steps.length + ' steps'} · {stepText(m.steps[m.steps.length - 1])}
+                <span className="ellipsis" title={stepText(m.steps[m.steps.length - 1], selection)}>
+                  {m.steps.length === 1 ? '1 step' : m.steps.length + ' steps'} · {stepText(m.steps[m.steps.length - 1], selection)}
                 </span>
                 <Icon name="chevronRight" />
               </button>
@@ -554,7 +547,7 @@ export function ChatView({
                     name={s.state === 'running' ? 'spinner' : s.state === 'done' ? 'ok' : 'warn'}
                     className={s.state === 'running' ? 'spin' : undefined}
                   />
-                  <span className="ellipsis">{stepText(s)}</span>
+                  <span className="ellipsis">{stepText(s, selection)}</span>
                   {s.state === 'failed' && s.detail && (
                     <span className="muted ellipsis" title={s.detail}>
                       {s.detail.split('\n')[0]}
@@ -588,8 +581,11 @@ export function ChatView({
         {running && (
           <div className="chat-step running" data-chat-working>
             {!stepRunning && <Icon name="spinner" className="spin" />}
-            <span>{agent?.name} is working…</span>
-            {current.startedAt && <span className="muted">{elapsed(now - current.startedAt)}</span>}
+            <div>
+              {ending ? 'Checking the versions' : working?.name + ' is ' + DOING[stepRunning ? 'working' : chats.doing(key)]}…{' '}
+              {current.startedAt && <span className="muted">{elapsed(now - current.startedAt)}</span>}
+              {progress && <div className="muted">{progressText(progress)}</div>}
+            </div>
           </div>
         )}
         {waiting.map((q) => (
@@ -597,7 +593,7 @@ export function ChatView({
             <span className="waiting-text" title={q.shown.text}>
               {q.shown.text}
             </span>
-            {!!q.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
+            {!!q.shown.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
             <div className="waiting-actions">
               <span>{failure ? 'On hold' : 'Waiting for upload'}</span>
               <button
@@ -608,6 +604,17 @@ export function ChatView({
               >
                 <Icon name="close" />
               </button>
+            </div>
+          </div>
+        ))}
+        {chats.held(key).map((q) => (
+          <div key={q.id} className="chat-msg user chat-waiting" data-chat-wait>
+            <span className="waiting-text" title={q.shown.text}>
+              {q.shown.text}
+            </span>
+            {!!q.shown.files.length && <div className="muted">{q.shown.files.join(' · ')}</div>}
+            <div className="waiting-actions">
+              <span>Waiting for {working?.name ?? 'the agent'}</span>
             </div>
           </div>
         ))}
@@ -647,9 +654,9 @@ export function ChatView({
             placeholder={
               empty
                 ? 'Describe the composition'
-                : target
+                : target && !chats.closing(key)
                   ? 'Add to this request'
-                  : selected
+                  : selected && (!running || another)
                     ? 'Describe a change to V' + selected.number
                     : 'Describe a change'
             }
@@ -837,12 +844,12 @@ export function ChatView({
               )}
             </div>
             <span className="spacer" />
-            {running && (
+            {running && !ending && (
               <button className="chat-send stop" onClick={() => chats.stop(key)} aria-label="Stop" title="Stop (Esc)" data-chat-stop>
                 <Icon name="stop" />
               </button>
             )}
-            {(!running || !!draft.trim()) && (
+            {(!running || ending || !!draft.trim()) && (
               <button className="chat-send" disabled={!draft.trim() || !canSend} onClick={() => send(draft)} aria-label="Send" data-chat-send>
                 <Icon name="arrowUp" />
               </button>
@@ -853,5 +860,3 @@ export function ChatView({
     </div>
   );
 }
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);

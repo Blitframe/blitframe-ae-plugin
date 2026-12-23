@@ -14,14 +14,44 @@ export interface RunRequest {
   mcpUrl: string;
   localMcpUrl?: string;
   target?: { projectId: string; variation: string };
-  base?: { id: string; projectId: string; latest: boolean; variation: string; variations?: string[] };
+  // head: the version a save must follow when the work starts from a draft made on it.
+  base?: { id: string; projectId: string; latest: boolean; head?: string; variation: string; variations?: string[] };
 }
+
+export function selectedText({ id, latest, head }: NonNullable<RunRequest['base']>): string {
+  const saves = 'Until a finished save to that variation succeeds, pass ';
+  const each = ' in every save to it, drafts included';
+  const moved = ' On head_moved, read the latest version again.';
+  return (
+    'Selected version: ' +
+    id +
+    (latest
+      ? ', the latest of its variation. ' +
+        saves +
+        'it as expectedHeadVersionId' +
+        each +
+        ', and a draft you continue from as restoreFromVersionId.' +
+        moved
+      : (head ? ', an unfinished draft of this request. ' : ', not the latest of its variation. ') +
+        saves +
+        'it, or the draft you continue from, as restoreFromVersionId' +
+        (head ? ' and ' + head + ' as expectedHeadVersionId' + each + '.' + moved : each + ', without expectedHeadVersionId.'))
+  );
+}
+
+// Neither command line takes new instructions for a chat it resumes, so they go in the message.
+export const messageOf = ({ session, instructions, prompt }: Pick<RunRequest, 'session' | 'instructions' | 'prompt'>) =>
+  session ? 'These instructions replace the earlier ones in this chat.\n' + instructions + '\n\n' + prompt : prompt;
+
+// What the agent does between its steps.
+export type Doing = 'working' | 'thinking' | 'writing' | 'scripting';
 
 export type AgentEvent =
   | { kind: 'model'; id: string }
   | { kind: 'workingCopy'; source: 'cache' | 'download' | 'unavailable'; ms: number }
   | { kind: 'session'; id: string }
   | { kind: 'text'; text: string }
+  | { kind: 'doing'; what: Doing }
   | { kind: 'tool'; id: string; name: string; input: Record<string, unknown> }
   | { kind: 'toolDone'; id: string; ok: boolean; text: string }
   | { kind: 'error'; message: string };
@@ -38,7 +68,7 @@ export interface RunHandle {
 const SERVER = 'blitframe';
 const LOCAL = 'local';
 
-// Codex gives an MCP tool 60 seconds by default, less than a save that uploads video or a render that is awaited.
+// Codex gives an MCP tool 60 seconds by default, and Claude Code gives it 60 to start its answer, less than a save that uploads video or a render that is awaited.
 const TOOL_TIMEOUT_SEC = 1800;
 
 export function agentArgs(r: RunRequest): string[] {
@@ -51,12 +81,13 @@ export function agentArgs(r: RunRequest): string[] {
       '--output-format',
       'stream-json',
       '--verbose',
+      '--include-partial-messages',
       '--strict-mcp-config',
       '--mcp-config',
       JSON.stringify({
         mcpServers: {
-          [SERVER]: { type: 'http', url: r.mcpUrl },
-          ...(r.localMcpUrl ? { [LOCAL]: { type: 'http', url: r.localMcpUrl } } : {}),
+          [SERVER]: { type: 'http', url: r.mcpUrl, timeout: TOOL_TIMEOUT_SEC * 1000 },
+          ...(r.localMcpUrl ? { [LOCAL]: { type: 'http', url: r.localMcpUrl, timeout: TOOL_TIMEOUT_SEC * 1000 } } : {}),
         },
       }),
       '--permission-mode',
@@ -100,6 +131,9 @@ export function agentArgs(r: RunRequest): string[] {
     : ['exec', ...sandbox, ...options, '--', r.instructions + '\n\n' + r.prompt];
 }
 
+// Claude Code on Windows can have PowerShell in place of Bash, or both.
+export const isShell = (name: unknown) => name === 'Bash' || name === 'PowerShell';
+
 function contentText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (Array.isArray(content))
@@ -134,6 +168,10 @@ export function parseLine(agent: AgentId, line: string): AgentEvent[] {
     if (m.type === 'user')
       for (const c of m.message?.content ?? [])
         if (c.type === 'tool_result') out.push({ kind: 'toolDone', id: c.tool_use_id, ok: !c.is_error, text: contentText(c.content) });
+    if (m.type === 'stream_event' && !m.parent_tool_use_id && m.event?.type === 'content_block_start') {
+      const { type, name } = m.event.content_block ?? {};
+      out.push({ kind: 'doing', what: isShell(name) ? 'scripting' : type === 'thinking' ? 'thinking' : type === 'text' ? 'writing' : 'working' });
+    }
     if (m.type === 'result' && m.is_error) out.push({ kind: 'error', message: String(m.result ?? m.subtype ?? 'The agent stopped.') });
     return out;
   }
@@ -154,8 +192,18 @@ export function parseLine(agent: AgentId, line: string): AgentEvent[] {
       { kind: 'tool', id: item.id, name: 'file change', input: { changes: item.changes } },
       { kind: 'toolDone', id: item.id, ok: true, text: '' },
     );
+  if (m.type === 'turn.started') out.push({ kind: 'doing', what: 'thinking' });
   if (m.type === 'turn.failed') out.push({ kind: 'error', message: friendlyError(m.error?.message) });
   return out;
+}
+
+// A message taken in at the last moment gets a turn of its own.
+function startsTurn(line: string): boolean {
+  try {
+    return ['assistant', 'stream_event', 'user', 'turn.started'].includes(JSON.parse(line).type);
+  } catch {
+    return false;
+  }
 }
 
 function endsTurn(line: string): boolean {
@@ -240,6 +288,7 @@ export function runAgent(node: Pick<NodeApis, 'childProcess' | 'os' | 'path'>, r
       buffer = buffer.slice(at + 1);
       if (!line) continue;
       parseLine(request.agent, line).forEach(emit);
+      if (startsTurn(line)) answered = false;
       if (endsTurn(line)) {
         answered = true;
         // Claude waits for more messages until its input closes; the turn is over once it gives its result.

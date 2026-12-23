@@ -790,7 +790,7 @@ test('the chat sends a message, folds its steps, and offers the version the agen
   await expect(page.locator('[data-chat-msg="user"]')).toHaveText('Change the headline to Winter Edition');
   await expect(page.locator('[data-chat-msg="agent"] strong').first()).toHaveText('Version 14');
   await expect(page.locator('[data-chat-msg="agent"] li')).toHaveCount(2);
-  await expect(page.locator('[data-chat-steps="folded"]')).toContainText('2 steps · Made a new version');
+  await expect(page.locator('[data-chat-steps="folded"]')).toContainText('2 steps · Saved V14');
   await page.locator('[data-chat-steps="folded"]').click();
   await expect(page.locator('[data-step="blitframe_inspect_layers"]')).toHaveText('Read its layers');
   await expect(page.locator('[data-toast]')).toHaveText('Version 14 is ready');
@@ -846,7 +846,7 @@ test('a correction reaches Claude during the current turn', async ({ page }) => 
   await page.locator('[data-chat-input]').press('Enter');
   await expect(page.locator('[data-chat-queued]')).toHaveCount(0);
   await expect(page.locator('[data-chat-msg="user"]')).toHaveText(['First', 'Make it blue instead']);
-  await expect(page.locator('[data-chat-msg="agent"]')).toContainText('Noted: Make it blue instead');
+  await expect(page.locator('[data-chat-msg="agent"]')).toContainText(/Noted: .*Make it blue instead/);
   await expect(page.locator('[data-chat-stop]')).toBeVisible();
 });
 
@@ -1245,11 +1245,13 @@ test('an old version becomes the newest without losing any, and another starts a
   await page.locator('[data-version-restore]').click();
   await expect(page.locator('[data-toast]')).toHaveText('Version 12 is now version 14');
   await expect(page.locator('[data-version]')).toHaveCount(4);
-  await expect(page.locator('[data-version]').first()).toContainText('Restored version 12');
+  await expect(page.locator('[data-version]').first()).toContainText('Restored: Exported from After Effects');
+  await expect(page.locator('[data-version]').first().locator('.spin')).toBeVisible();
+  await expect(page.locator('[data-version]').first().locator('img')).toBeVisible({ timeout: 10_000 });
 
   await page.locator('[data-version="11"] [data-version-more]').click();
   await page.locator('[data-version-copy]').click();
-  await expect(page.locator('[data-ad-name]')).toHaveText('Summer Sale 16x9 v11 copy');
+  await expect(page.locator('[data-ad-name]')).toHaveText('Summer Sale 16x9 copy');
 });
 
 test('ads take the shape of their composition, and a story card stands taller than a wide one', async ({ page }) => {

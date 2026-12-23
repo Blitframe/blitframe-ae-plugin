@@ -49,6 +49,7 @@ export interface EditRequest {
   expectedHeadVersionId?: string | null;
   restoreFromVersionId?: string | null;
   name?: string | null;
+  moveHead?: boolean;
 }
 
 export interface ImportedPackage {
@@ -237,7 +238,7 @@ export class BlitframeApi {
     return this.json('GET', '/versions/' + versionId + '/export/' + exportId, undefined, { wait: waitSeconds, signal });
   }
 
-  listRenders(projectId: string, signal?: AbortSignal, versionId?: string, before?: string | null): Promise<Page<Render>> {
+  listRenders(projectId: string | undefined, signal?: AbortSignal, versionId?: string, before?: string | null): Promise<Page<Render>> {
     return this.json('GET', '/renders' + queryString({ projectId, versionId, before, limit: 100 }), undefined, { signal });
   }
 

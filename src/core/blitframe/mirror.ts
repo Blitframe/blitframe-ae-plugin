@@ -27,6 +27,7 @@ export interface SaveRequest {
   expectedHeadVersionId?: string | null;
   restoreFromVersionId?: string | null;
   name?: string | null;
+  moveHead?: boolean;
 }
 
 type FileApi = Pick<BlitframeApi, 'getVersion' | 'compositionUrl' | 'fileUrl'>;
@@ -315,7 +316,7 @@ export class ProjectMirror {
       const raw = pathOf(a);
       const pc = path.normalize(raw);
       const rel = !isAbsolute(raw) ? normalize(raw) : cloudCopy(pc) ? cloudRel(pc) : reverse.get(key(pc));
-      if (rel) owners.set(rel.toLowerCase(), isAbsolute(raw) ? key(pc) : '');
+      if (rel && !owners.has(rel.toLowerCase())) owners.set(rel.toLowerCase(), isAbsolute(raw) ? key(pc) : '');
     }
     for (const a of fileAssets(data)) {
       const raw = pathOf(a);
@@ -325,13 +326,13 @@ export class ProjectMirror {
         if (this.foreign.has(key(raw))) continue;
         throw new Error('No file at ' + raw + '.');
       }
-      let rel = cloudCopy(pc) ? cloudRel(pc) : (reverse.get(key(pc)) ?? named.get(key(pc)));
-      if (!rel) {
+      const taken = (r: string) => owners.has(r.toLowerCase()) && owners.get(r.toLowerCase()) !== key(pc);
+      let rel = named.get(key(pc)) ?? (cloudCopy(pc) ? cloudRel(pc) : reverse.get(key(pc)));
+      if (!rel || taken(rel)) {
         const base = path.basename(pc).replace(SAFE_NAME, '_');
         const dot = base.lastIndexOf('.');
         const stem = dot > 0 ? base.slice(0, dot) : base;
         const ext = dot > 0 ? base.slice(dot) : '';
-        const taken = (r: string) => owners.has(r.toLowerCase()) && owners.get(r.toLowerCase()) !== key(pc);
         rel = 'images/' + base;
         for (let n = 2; taken(rel); n++) rel = 'images/' + stem + '-' + n + ext;
         const held = head?.files?.find((f) => normalize(f.path).toLowerCase() === rel!.toLowerCase());
@@ -373,6 +374,7 @@ export class ProjectMirror {
           expectedHeadVersionId: guard,
           restoreFromVersionId: request.restoreFromVersionId ?? null,
           name: request.name ?? null,
+          moveHead: request.moveHead ?? true,
         },
         this.node.crypto.randomUUID(),
         signal,

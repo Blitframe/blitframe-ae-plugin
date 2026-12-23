@@ -130,6 +130,10 @@ it('exports reviewable messages without session, tool payload, paths, signed lin
     'Winter',
     'AE',
   );
+  const numbers = { base: 1, given: { v: 2 } };
+  const chat = { sessions: {}, messages: [{ role: 'version' as const, version: { id: 'v', number: 5, message: 'changed' } }] };
+  expect(supportText(chat, 'Winter', 'AE', numbers)).toMatch(/Version 2 · .*\b5\b/);
+  expect(supportText(chat, 'Winter', 'AE', { base: 1, given: {} })).not.toContain('Version 5');
   expect(report).toContain('Make red');
   expect(report).toContain('edit_project · failed');
   expect(report).toContain('Version 5');

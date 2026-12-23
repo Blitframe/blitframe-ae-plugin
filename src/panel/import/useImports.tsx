@@ -10,6 +10,8 @@ export interface PickedVersion {
   project: Project;
   variation: string;
   version: Version;
+  // As the Versions list shows it, which is not Blitframe's own number.
+  number?: number;
 }
 
 interface Line {
@@ -178,11 +180,11 @@ export function useImports(): Imports {
 
   const openBlitframe = async (picked: PickedVersion): Promise<number | null> => {
     start();
-    setStatus({ title: picked.project.name + ' · version ' + picked.version.number + ' · from Blitframe' });
+    setStatus({ title: picked.project.name + (picked.number ? ' · version ' + picked.number : '') + ' · from Blitframe' });
     const controller = new AbortController();
     setWork({ fraction: null, cancel: () => controller.abort() });
-    log('Downloading ' + picked.project.name + ', version ' + picked.version.number + '…');
-    const name = picked.project.name + ' V' + picked.version.number;
+    log('Downloading ' + picked.project.name + (picked.number ? ', version ' + picked.number : '') + '…');
+    const name = picked.project.name + (picked.number ? ' V' + picked.number : '');
     try {
       const target = files.importFolder(await projectFolder(), name);
       const folder = await services.blitframe.fetch(picked.version.id, target, {

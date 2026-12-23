@@ -1,14 +1,22 @@
-import { NoThumbnail } from './NoThumbnail';
+import { ResultPreview, type Previews } from './Previews';
 import { useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { ScrollPages } from '../components/ScrollPages';
 import type { Version } from '../../core/blitframe/types';
+import { lastFirst, type ListedVersion } from '../../core/blitframe/versions';
 import type { CompositionInfo } from '../../shared/bridge';
 import { ago } from '../../core/format';
 import { Icon } from '../components/Icon';
 import { useMenu } from '../hooks';
-import { fromLabel, type VersionRow } from './turnResults';
+import { fromLabel, newestIn, savedAs, type VersionRow } from './turnResults';
 import type { Renders } from './useRenders';
 import type { Upload } from './UploadTask';
+
+// The composition in After Effects that holds a version of a variation.
+export interface Linked {
+  comp: CompositionInfo;
+  versionId: string | null;
+  version?: ListedVersion;
+}
 
 const ratio = (c?: Version['composition']) => (c ? c.width + ' / ' + c.height : '16 / 9');
 
@@ -43,6 +51,7 @@ export function VersionsPanel({
   listHeight,
   compact,
   renders,
+  previews,
   onSelect,
   onOpen,
   onOpenUrl,
@@ -61,7 +70,7 @@ export function VersionsPanel({
   pinnedId: string | null;
   loading: boolean;
   empty: ReactNode;
-  linked: ReadonlyMap<string, { comp: CompositionInfo; versionId: string | null }>;
+  linked: ReadonlyMap<string, Linked>;
   selected: VersionRow | null;
   autoPlay: boolean;
   busy: boolean;
@@ -71,6 +80,7 @@ export function VersionsPanel({
   listHeight: number | null;
   compact: boolean;
   renders: Renders;
+  previews: Previews;
   onSelect: (v: VersionRow, play?: boolean) => void;
   onOpen: (v: VersionRow, replace: boolean) => void;
   onOpenUrl: (url: string) => void;
@@ -97,14 +107,15 @@ export function VersionsPanel({
     return { items: pinned ? [pinned, ...items] : items, next: items.length < matches.length ? String(cut) : null };
   }, [matches, cut, pinned]);
   const newestOf = useMemo(() => {
-    const newest = new Map<string, string>();
-    for (const v of versions ?? []) if (!newest.has(v.variation)) newest.set(v.variation, v.id);
+    const newest = new Map<string, VersionRow>();
+    for (const v of versions ?? []) if (!newest.has(v.variation)) newest.set(v.variation, newestIn(versions!, v.variation)!);
     return newest;
   }, [versions]);
   const hereOf = (v: VersionRow) => linked.get(v.variation);
-  const hereNumberOf = (v: VersionRow) => {
-    const id = hereOf(v)?.versionId;
-    return (id && versions?.find((x) => x.id === id)?.number) || null;
+  // Made after the version open in After Effects, which a correction can have taken out of the list.
+  const newerThanHere = (v: VersionRow) => {
+    const here = hereOf(v)?.version;
+    return !!here && lastFirst(here, savedAs(v)) > 0;
   };
   const [menuFor, setMenuFor] = useState<{ id: string; at: CSSProperties } | null>(null);
   const [menuOpen, setMenuOpen, menuRoot] = useMenu<HTMLDivElement>();
@@ -264,8 +275,7 @@ export function VersionsPanel({
   const poster = renders.posterOf(selected);
   const c = selected.composition;
   const here = selected.id === hereOf(selected)?.versionId;
-  const hereNumber = hereNumberOf(selected);
-  const newer = hereNumber !== null && selected.number > hereNumber;
+  const newer = newerThanHere(selected);
   const replaceName = hereOf(selected)?.comp.name ?? null;
   const summary = [fromLabel(selected), selected.name || selected.message].filter(Boolean).join(' · ');
   const openAction = waitingId === selected.id ? 'Waiting for ' : 'Open in ';
@@ -435,9 +445,8 @@ export function VersionsPanel({
               const comp = hereOf(v);
               const isHere = v.id === comp?.versionId;
               const replaceName = comp?.comp.name ?? null;
-              const newest = newestOf.get(v.variation) === v.id;
-              const openNumber = newest ? hereNumberOf(v) : null;
-              const fresh = openNumber !== null && v.number > openNumber;
+              const newest = newestOf.get(v.variation)?.id === v.id;
+              const fresh = newest && newerThanHere(v);
               const r = renders.videoOf(v.id);
               const poster = renders.posterOf(v);
               const busyRender = renders.starting(v.id) || r?.status === 'queued' || r?.status === 'rendering';
@@ -456,11 +465,18 @@ export function VersionsPanel({
                     title={'Play version ' + v.number}
                     data-version-select
                   >
-                    <span className={poster || busyRender ? 'v-thumb' : 'preview-empty'}>
-                      {poster && <img src={poster} alt="" loading="lazy" decoding="async" />}
-                      {busyRender && <Icon name="spinner" className="spin" />}
-                      {!poster && !busyRender && <NoThumbnail />}
-                    </span>
+                    <ResultPreview id={v.renderable ? v.id : null} renders={renders} previews={previews}>
+                      {(image) =>
+                        poster ? (
+                          <span className="v-thumb">
+                            <img src={poster} alt="" loading="lazy" decoding="async" />
+                            {busyRender && <Icon name="spinner" className="spin" />}
+                          </span>
+                        ) : (
+                          image
+                        )
+                      }
+                    </ResultPreview>
                     <span className="v-text">
                       <span className="v-title">
                         <strong>V{v.number}</strong>

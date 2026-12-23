@@ -18,7 +18,7 @@ import type { ConnectionApi, Services } from '../panel/services';
 // (npm run dev, then /panel/index.html?state=<name>). Development builds only.
 //
 // state: export (default), empty, save-notice, never-saved, export-failed, blitframe, connecting, connect-error, import, recent, fonts; tab=blitframe|export|import opens that tab; linked=1 links 11 to an ad one version behind; agents=ready|none; plan=Free|Trial
-// ad=1 opens Summer Sale 16x9 in the Blitframe tab, ad=2 Spring launch; ads=none|loading|offline empties, holds or fails the ad list; cut=1 gives it a chat that After Effects closed on; turnMs=<n> makes the agent's turn last longer;
+// ad=1 opens Summer Sale 16x9 in the Blitframe tab, ad=2 Spring launch; ads=none|loading|offline empties, holds or fails the ad list; cut=1 gives it a chat that After Effects closed on; turnMs=<n> makes the agent's turn last longer; tidyMs=<n> makes it wait before it corrects its sizes; dropWait=<n> loses the connection at the nth wait for a render; unasked=<version> closed the panel before that version's video was asked for; compName=<name> names the first composition;
 // importFails=1 makes opening a version in After Effects fail. check=problems|offline|font|missing|mixed|changed simulates checks, including fonts that are local, unavailable, both or changed after approval.
 // many=1: a big project with long names everywhere, to check how screens cope with a lot of data.
 // theme: dark (default) or light. auto: export, import, browse — presses that button once the screen is up.
@@ -263,6 +263,7 @@ export function createMockServices(params: URLSearchParams): Services {
   const many = params.get('many') === '1';
   const identity = many ? MANY_IDENTITY : IDENTITY;
   const comps = [...(many ? manyComps() : COMPS)];
+  if (params.has('compName')) comps[0] = { ...comps[0], name: params.get('compName')! };
   const home = params.get('home');
   const longName = 'Northwind Creative Studio – Summer campaign 2026 – all formats and languages – approved by client';
   const folders: Folder[] =
@@ -280,11 +281,12 @@ export function createMockServices(params: URLSearchParams): Services {
     for (const name of ['Autumn teaser', 'Loyalty card promo', 'Store opening'])
       seeded.push({ ...seeded[0], id: 'p-' + (seeded.length + 1), name, folderId: null });
   const projects = seeded.map((p) =>
-    p.renderable
+    p.renderable && !params.has('noVideo')
       ? { ...p, thumbnailUrl: posterOf(Number(p.headVersionId?.slice(2)), 480, Math.round((480 * (p.height ?? 270)) / (p.width ?? 480))) }
       : { ...p },
   );
   const store = memoryStore({
+    'renders.w-1': params.has('unasked') ? { [params.get('unasked')!]: 'p-1' } : {},
     updateSeen: params.get('updateSeen'),
     'agent.choice': {
       agent: null,
@@ -362,6 +364,7 @@ export function createMockServices(params: URLSearchParams): Services {
     return { items: items.slice(offset, offset + limit), next: offset + limit < items.length ? String(offset + limit) : null };
   }
   let fontChecks = 0;
+  let renderWaits = 0;
   let sendFailures = state === 'send-fails' ? 1 : 0;
   const agentMade = new Set<string>();
   const uploaded = new Map<string, Version>();
@@ -411,6 +414,7 @@ export function createMockServices(params: URLSearchParams): Services {
   const madeRenders: Render[] = [];
   const renderOf = (versionId: string, status: Render['status']): Render => ({
     id: 'r-' + versionId + '-' + madeRenders.length,
+    projectId: 'p-1',
     versionId,
     format: 'mp4',
     status,
@@ -773,16 +777,18 @@ export function createMockServices(params: URLSearchParams): Services {
         const names = ['main', ...(projectId === 'p-1' ? [...branches.keys()].sort() : [])];
         const matching = names.filter((name) => name.includes(query?.q?.toLowerCase() ?? ''));
         const start = query?.after ? matching.indexOf(query.after) + 1 : 0;
-        const items = matching
-          .slice(start, start + (query?.limit ?? 20))
-          .map((name) => ({ name, headVersionId: historyOf(projectId, name)[0]?.id ?? null, createdAt: new Date().toISOString() }));
+        const items = matching.slice(start, start + (query?.limit ?? 20)).map((name) => ({
+          name,
+          headVersionId: large ? 'v-120' : (historyOf(projectId, name)[0]?.id ?? null),
+          createdAt: new Date(name === 'main' ? 0 : 1).toISOString(),
+        }));
         return { items, next: start + items.length < matching.length ? items[items.length - 1].name : null };
       },
       waitVariationBatch: async (_projectId, id, signal) => {
         await sleep(100);
         signal?.throwIfAborted();
         const batch = batches.get(id);
-        if (!batch) throw new Error('Batch not found');
+        if (!batch) throw new ApiError(404, 'not_found', 'Batch not found.');
         if (params.has('pendingBatch')) {
           params.delete('pendingBatch');
           return { ...batch, status: 'running', variations: batch.variations.slice(0, 3) };
@@ -908,7 +914,7 @@ export function createMockServices(params: URLSearchParams): Services {
         if (options.fonts?.length && !options.fontLicenseAccepted)
           throw Object.assign(new Error('This package has font files.'), { name: 'FontLicenseRequired' });
         options.onProgress?.({ step: 'zipping', fraction: null });
-        await sleep(400);
+        await sleep(Number(params.get('sendMs') ?? 400));
         if (sendFailures-- > 0) throw Object.assign(new Error('Blitframe could not be reached.'), { name: 'NetworkError' });
         for (let f = 0; f <= 1; f += 0.25) {
           options.onProgress?.({ step: 'uploading', fraction: f });
@@ -995,6 +1001,7 @@ export function createMockServices(params: URLSearchParams): Services {
       },
       waitRender: async (renderId) => {
         await sleep(1000);
+        if (++renderWaits === Number(params.get('dropWait'))) throw new Error('The connection was lost.');
         if (renderId === olderRender.id) {
           olderRender.status = 'succeeded';
           return { ...olderRender };
@@ -1033,6 +1040,7 @@ export function createMockServices(params: URLSearchParams): Services {
     },
     history: new History(store),
     store,
+    records: store,
     chooseFolder: () => 'C:/Projects/summer-sale',
     chooseFile: () => 'C:/Projects/summer-sale.zip',
     chooseFiles: () => ['C:/Projects/brand/logo.png'],
@@ -1165,7 +1173,27 @@ export function createMockServices(params: URLSearchParams): Services {
             branches.set(name, [{ ...version('v-' + n, projectId, n, 0), message, composition, parentVersionId: history[0].id }, ...history]);
             await call('s' + n, 'blitframe_edit_project', { variation: name, message }, JSON.stringify({ id: 'v-' + n, number: n, message }));
           };
+          if (params.has('drafts')) {
+            onEvent({ kind: 'doing', what: 'thinking' });
+            await sleep(700);
+            const variations = made.map(({ name }) => ({ name, status: 'succeeded', headVersionId: from[0].id }));
+            const batch = { id: 'b1', projectId, status: 'finished', sourceVersionId: from[0].id, variations, total: made.length, failed: 0 };
+            batches.set(batch.id, batch);
+            await call(
+              'b1',
+              'blitframe_create_variation_batch',
+              { variations: made },
+              JSON.stringify({ ...batch, status: 'queued', variations: [] }),
+            );
+            onEvent({ kind: 'doing', what: 'scripting' });
+            await sleep(700);
+            for (const { name } of made) {
+              const n = ++nextVersion;
+              await call('d' + n, 'save_version', { variation: name, moveHead: false }, JSON.stringify({ id: 'draft-' + n, number: n }));
+            }
+          }
           for (const m of made) await save(m, m.size + ' layout');
+          await sleep(Number(params.get('tidyMs') ?? 0));
           for (const m of made.slice(0, 2)) await save(m, m.size + ' layout, spacing tidied');
           onEvent({ kind: 'text', text: 'The ' + sizes.length + ' sizes are ready.' });
           return;

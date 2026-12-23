@@ -164,7 +164,7 @@ const SCREENS: Screen[] = [
       await page.locator('[data-chat-input]').fill('Make four sizes.');
       await page.locator('[data-chat-send]').click();
       await page.locator('[data-chat-results]').waitFor({ timeout: 20000 });
-      await page.locator('[data-version="19"].picked').waitFor();
+      await page.locator('[data-version="17"].picked').waitFor();
     },
   },
   {

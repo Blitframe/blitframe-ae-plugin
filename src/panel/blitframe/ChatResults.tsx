@@ -6,16 +6,19 @@ import type { Chats } from './chats';
 import type { Renders } from './useRenders';
 import { ResultPreview, type Previews } from './Previews';
 import { ResultSearch } from './ResultSearch';
-import { finished, variationTitle, type Final, type Results, type VersionRow } from './turnResults';
+import { finished, variationTitle, type Final, type FindVersion, type Results, type VersionRow } from './turnResults';
 
 export interface ChatSelection {
   version?: string;
   hidden: ReadonlySet<string>;
   find: (id: string) => VersionRow | undefined;
+  listed: FindVersion;
+  number: (v: { id: string; number?: number }) => number | undefined;
   previews: Previews;
   renders: Renders;
   pick: (versionId: string) => void;
   refresh: () => void;
+  renderNew: (ids: string[]) => void;
 }
 
 // Keep just the batch id until it finishes. Reopening a project resumes the wait.
@@ -32,7 +35,7 @@ function Pending({
   chatKey: string;
   chats: Chats;
   refresh: () => void;
-  render: (versionId: string) => void;
+  render: (versionIds: string[]) => void;
 }) {
   const { blitframe } = useServices();
   const [progress, setProgress] = useState('');
@@ -45,20 +48,22 @@ function Pending({
     if (failure) return;
     const controller = new AbortController();
     const { signal } = controller;
+    const asked = new Set<string>();
     void (async () => {
       while (!signal.aborted) {
         const batch = await blitframe.waitVariationBatch(project, id, signal);
         if (signal.aborted) return;
         if (finished(batch)) {
-          chats.batchFinished(chatKey, id, batch);
-          const heads = batch.variations.flatMap((v) => (v.status === 'succeeded' && v.headVersionId ? [v.headVersionId] : []));
-          heads.forEach((head) => renderNow.current(head));
+          renderNow.current(chats.batchFinished(chatKey, id, batch));
           refresh();
           return;
         }
         if (batch.total) {
-          const ready = batch.variations.filter((v) => v.status === 'succeeded').length;
-          setProgress(ready + ' of ' + batch.total + ' ready');
+          const ready = batch.variations.filter((v) => v.status === 'succeeded');
+          setProgress(ready.length + ' of ' + batch.total + ' ready');
+          const fresh = ready.flatMap(({ headVersionId: id }) => (id && id !== batch.sourceVersionId && !asked.has(id) ? [id] : []));
+          fresh.forEach((id) => asked.add(id));
+          renderNow.current(fresh);
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -102,7 +107,8 @@ export function ChatResults({
 }) {
   const items = finals.map((v) => {
     const name = selection.find(v.id)?.title ?? variationTitle(v.variation);
-    return { id: v.id, title: [v.number ? 'V' + v.number : '', name].filter(Boolean).join(' · ') || 'New version', text: v.message ?? '' };
+    const number = selection.number(v);
+    return { id: v.id, title: [number ? 'V' + number : '', name].filter(Boolean).join(' · ') || 'New version', text: v.message ?? '' };
   });
   const [search, setSearch] = useState('');
   const query = search.trim().toLowerCase();
@@ -138,7 +144,7 @@ export function ChatResults({
   return (
     <div className="chat-results" data-chat-results>
       {results.pending.map((id) => (
-        <Pending key={id} id={id} project={project} chats={chats} chatKey={chatKey} refresh={selection.refresh} render={selection.renders.render} />
+        <Pending key={id} id={id} project={project} chats={chats} chatKey={chatKey} refresh={selection.refresh} render={selection.renderNew} />
       ))}
       {results.failed > 0 && <span className="muted">{count(results.failed, 'version')} could not be created.</span>}
       {items.length > 0 && (
